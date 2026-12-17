@@ -105,7 +105,23 @@ def test_fail_closed(tmp_path: Path, signer: Mock, failure: str) -> None:
     wrong = UpgradeState(old.apk_sha256, "a" * 64)
     last = {"baseline": new, "history": wrong}.get(failure, old)
     after = {"after": old, "missing": UpgradeState(new.apk_sha256, "")}.get(failure, new)
-    observe = Mock(side_effect=[old, old, last, old, after, wrong])
+    observations = iter(
+        [
+            ("stable", old),
+            ("broken", old),
+            ("fixed", last),
+            ("stable", old),
+            ("stable", after),
+            ("broken", wrong),
+        ]
+    )
+
+    def observe_state(name: str, package: str) -> UpgradeState:
+        expected_name, state = next(observations)
+        assert (name, package) == (expected_name, PACKAGE)
+        return state
+
+    observe = Mock(side_effect=observe_state)
     with pytest.raises(
         FabricError,
         match={
