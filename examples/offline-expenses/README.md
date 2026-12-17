@@ -11,7 +11,7 @@ for v in old stable broken fixed; do ./build.sh "$v"; done
 
 APKs and the private test keystore are stored below `SIMBOX_HOME/offline-expenses` and are never written to the repository. The keystore is generated once and reused, which makes signatures compatible across variants while keeping credentials out of git.
 
-Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, accepts JSON `POST /expenses`, and treats repeated expense IDs as successful no-ops. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
+Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, and accepts JSON `POST /expenses`. Retrying an identical payload succeeds without adding a duplicate (HTTP 200). Reusing an ID with a different payload returns HTTP 409. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
 
 ```sh
 python3 service.py --port 0

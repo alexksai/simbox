@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
+import stat
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -164,3 +167,64 @@ def test_dangling_history_link_is_not_a_new_store(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="regular"):
         runpy.run_path(str(ROOT / "service.py"))["Store"](tmp_path)
     assert path.is_symlink()
+
+
+@pytest.mark.parametrize("external_change", [False, True])
+def test_retry_after_directory_sync_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external_change: bool
+) -> None:
+    store_type = runpy.run_path(str(ROOT / "service.py"))["Store"]
+    store = store_type(tmp_path)
+    first = {"id": "first", "amount": 1}
+    pending = {"id": "pending", "amount": 2}
+    other = {"id": "other", "amount": 3}
+    assert store.add(first)
+    fsync = os.fsync
+
+    def fail_directory_sync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        fsync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_directory_sync)
+        for _ in range(2):
+            with pytest.raises(OSError, match="directory sync failed"):
+                store.add(pending)
+            assert store.items == [first]
+            assert store.load() == [first, pending]
+
+    if external_change:
+        assert store_type(tmp_path).add(other)
+        with pytest.raises(ValueError, match="history changed"):
+            store.add(pending)
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(store.add, [pending, other])) == [False, True]
+        assert store.items == [first, pending, other]
+
+    restarted = store_type(tmp_path)
+    assert restarted.items == [first, pending, other]
+    assert not restarted.add(pending)
+
+
+def test_file_sync_failure_leaves_history_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_type = runpy.run_path(str(ROOT / "service.py"))["Store"]
+    store = store_type(tmp_path)
+    first = {"id": "first", "amount": 1}
+    second = {"id": "second", "amount": 2}
+    assert store.add(first)
+
+    def fail_file_sync(fd: int) -> None:
+        assert stat.S_ISREG(os.fstat(fd).st_mode)
+        raise OSError("file sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_file_sync)
+        with pytest.raises(OSError, match="file sync failed"):
+            store.add(second)
+    assert store.items == store.load() == [first]
+    assert store.add(second)
+    assert store_type(tmp_path).items == [first, second]

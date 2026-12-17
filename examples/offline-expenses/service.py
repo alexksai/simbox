@@ -69,6 +69,10 @@ class Store:
         self.path = root / "expenses.json"
         self.lock = threading.Lock()
         self.items = self.load()
+        self.pending: list[dict[str, object]] | None = None
+        if self.items:
+            # A previous process may have exited between replace and directory sync.
+            self.sync_directory()
 
     def load(self) -> list[dict[str, object]]:
         try:
@@ -88,20 +92,33 @@ class Store:
             seen.add(item["id"])
         return raw
 
-    def save(self) -> None:
+    def sync_directory(self) -> None:
+        dir_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+    def finish_pending(self) -> None:
+        if self.pending is None:
+            return
+        self.sync_directory()
+        if self.load() != self.pending:
+            raise ValueError("history changed on disk, restart the service")
+        self.items = self.pending
+        self.pending = None
+
+    def save(self, items: list[dict[str, object]]) -> None:
         fd, name = tempfile.mkstemp(prefix=".expenses-", dir=self.root)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as output:
                 fd = -1
-                json.dump(self.items, output, sort_keys=True, separators=(",", ":"))
+                json.dump(items, output, sort_keys=True, separators=(",", ":"))
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(name, self.path)
-            dir_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            self.pending = items
+            self.finish_pending()
         finally:
             if fd >= 0:
                 os.close(fd)
@@ -111,19 +128,16 @@ class Store:
     def add(self, item: dict[str, object]) -> bool:
         validate_item(item)
         with self.lock:
-            if self.load() != self.items:
+            if self.pending is not None:
+                self.finish_pending()
+            elif self.load() != self.items:
                 raise ValueError("history changed on disk, restart the service")
             for old in self.items:
                 if old.get("id") == item["id"]:
                     if old != item:
                         raise ConflictError("expense id payload mismatch")
                     return False
-            self.items.append(item)
-            try:
-                self.save()
-            except OSError:
-                self.items.pop()
-                raise
+            self.save([*self.items, item])
             return True
 
 
