@@ -1,6 +1,6 @@
 # Offline expenses Android fixture
 
-This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Every build contains the same two pending expenses and differs only in the recorded variant label. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
+This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Clean installs seed two expenses. An upgrade from the `old` variant to `broken` intentionally drops lunch, while a clean `broken` install remains complete. Successful sync retains local history. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
 
 Build one or all variants with the local Android SDK.
 

@@ -28,8 +28,8 @@ def test_sync_service_is_duplicate_safe() -> None:
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        assert urllib.request.urlopen(req, timeout=2).status == 201
-        assert urllib.request.urlopen(req, timeout=2).status == 200
+        assert urllib.request.urlopen(req, timeout=2).status == 201  # noqa: S310
+        assert urllib.request.urlopen(req, timeout=2).status == 200  # noqa: S310
         data = json.loads(
             urllib.request.urlopen(f"http://127.0.0.1:{port}/expenses", timeout=2).read()
         )
