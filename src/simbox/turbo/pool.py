@@ -1635,6 +1635,65 @@ class TurboPoolMixin(TurboAutomationMixin):
                         save_exc,
                     )
 
+    def _discover_freeze_targets(
+        self,
+        clean_dev: str,
+        *,
+        clean_timeout: float,
+        clean_expected_uuid: str | None,
+        proc_root: Path | None,
+    ) -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
+        def discover() -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
+            ps_pids, ps_uuids, ps_uuid_bound_pids = self._collect_ps_discovery_hints(
+                clean_dev,
+                clean_timeout=clean_timeout,
+                clean_expected_uuid=clean_expected_uuid,
+                proc_root=proc_root,
+            )
+
+            pids = _discover_device_pids(
+                clean_dev,
+                ps_pids=ps_pids,
+                proc_root=proc_root,
+                expected_uuid=clean_expected_uuid,
+                ps_uuid_bound_pids=ps_uuid_bound_pids,
+            )
+            if not pids:
+                if clean_expected_uuid is not None:
+                    raise FreezeIdentityMismatchError(
+                        f"Refusing UUID-bound freeze for native device {clean_dev!r}: "
+                        f"no running Linux processes verified for UUID {clean_expected_uuid!r}."
+                    )
+                raise IphoneBridgeError(
+                    f"No running Linux processes found for native device {clean_dev!r}",
+                    hint=f"Boot it first with 'simbox native boot {clean_dev}'.",
+                )
+            if clean_expected_uuid is not None:
+                verify_pids_uuid_binding(
+                    pids,
+                    device_name=clean_dev,
+                    expected_uuid=clean_expected_uuid,
+                    ps_uuid_bound_pids=ps_uuid_bound_pids,
+                    proc_root=proc_root,
+                    pid_uuid_binding_fn=pid_uuid_binding,
+                )
+
+            return pids, ps_uuid_bound_pids, ps_uuids
+
+        # A short-lived helper can disappear between enumeration and UUID checks.
+        # Retry only before effects, with fresh ps hints and the same inventory pin.
+        try:
+            return discover()
+        except FreezeIdentityMismatchError as exc:
+            missing = exc.unverified_pid
+            if missing is None or probe_pid_liveness_independent(missing) != "exited":
+                raise
+            survivors = {pair for pair in exc.candidates if pair[0] != missing}
+            pids, bindings, uuids = discover()
+            if not survivors.issubset(pids) or any(pid == missing for pid, _ in pids):
+                raise
+            return pids, bindings, uuids
+
     def freeze_device(
         self,
         device: str,
@@ -1702,46 +1761,18 @@ class TurboPoolMixin(TurboAutomationMixin):
                     f"UUID {pre_freeze_uuid!r} (expected {clean_expected_uuid!r})."
                 )
 
-            ps_pids, ps_uuids, ps_uuid_bound_pids = self._collect_ps_discovery_hints(
+            pids, ps_uuid_bound_pids, ps_uuids = self._discover_freeze_targets(
                 clean_dev,
                 clean_timeout=clean_timeout,
                 clean_expected_uuid=clean_expected_uuid,
                 proc_root=proc_root,
             )
-
             if len(ps_uuids) > 1 or (
                 len(ps_uuids) == 1
                 and pre_freeze_uuid is not None
                 and next(iter(ps_uuids)) != pre_freeze_uuid
             ):
                 pre_freeze_uuid = None
-
-            pids = _discover_device_pids(
-                clean_dev,
-                ps_pids=ps_pids,
-                proc_root=proc_root,
-                expected_uuid=clean_expected_uuid,
-                ps_uuid_bound_pids=ps_uuid_bound_pids,
-            )
-            if not pids:
-                if clean_expected_uuid is not None:
-                    raise FreezeIdentityMismatchError(
-                        f"Refusing UUID-bound freeze for native device {clean_dev!r}: "
-                        f"no running Linux processes verified for UUID {clean_expected_uuid!r}."
-                    )
-                raise IphoneBridgeError(
-                    f"No running Linux processes found for native device {clean_dev!r}",
-                    hint=f"Boot it first with 'simbox native boot {clean_dev}'.",
-                )
-            if clean_expected_uuid is not None:
-                verify_pids_uuid_binding(
-                    pids,
-                    device_name=clean_dev,
-                    expected_uuid=clean_expected_uuid,
-                    ps_uuid_bound_pids=ps_uuid_bound_pids,
-                    proc_root=proc_root,
-                    pid_uuid_binding_fn=pid_uuid_binding,
-                )
 
             # Only use cgroup.freeze when the cgroup manager explicitly guarantees
             # exclusive device ownership across the write; otherwise use race-free pidfd handles.
