@@ -55,6 +55,11 @@ class Store:
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(name, self.path)
+            dir_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         finally:
             if fd >= 0:
                 os.close(fd)

@@ -9,7 +9,7 @@ sdk=${ANDROID_HOME:?Set ANDROID_HOME}
 tools="$sdk/build-tools/35.0.0"; jar="$sdk/platforms/android-35/android.jar"
 for tool in javac keytool zip; do command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }; done
 home=${SIMBOX_HOME:-"$HOME/.local/share/simbox"}; out="$home/offline-expenses"; mkdir -p "$out/signing"
-work=$(mktemp -d "$out/build.XXXXXX"); lock=""; trap 'rm -rf "$work"' EXIT; mkdir -p "$work/classes" "$work/assets" "$work/res/xml"; cp -R res/xml/. "$work/res/xml"
+work=$(mktemp -d "$out/build.XXXXXX"); trap 'rm -rf "$work"' EXIT; mkdir -p "$work/classes" "$work/assets" "$work/res/xml"; cp -R res/xml/. "$work/res/xml"
 printf '%s\n' "variant=$variant" "pending=coffee,4.50,EUR" "pending=lunch,12.00,EUR" > "$work/assets/fixture.txt"
 javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$work" "$work"/classes/org/simbox/offlineexpenses/*.class
@@ -17,7 +17,7 @@ javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.
 "$tools/aapt2" link -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
 (cd "$work" && zip -q app.zip classes.dex)
 "$tools/zipalign" -f 4 "$work/app.zip" "$work/aligned.apk"
-ks="$out/signing/test.p12"; passfile="$out/signing/password"; lock="$out/signing/.lock"
+ks="$out/signing/test.p12"; passfile="$out/signing/password"
 exec {lock_fd}>"$out/signing/.lock"
 flock -w 30 "$lock_fd" || { echo "timed out waiting for signing lock" >&2; exit 1; }
 if [[ ! -s "$ks" ]]; then

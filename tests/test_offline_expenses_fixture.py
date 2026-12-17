@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -30,8 +31,8 @@ def test_sync_service_is_duplicate_safe(tmp_path: Path) -> None:
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        assert urllib.request.urlopen(req, timeout=2).status  # noqa: S310 == 201  # noqa: S310
-        assert urllib.request.urlopen(req, timeout=2).status  # noqa: S310 == 200  # noqa: S310
+        assert urllib.request.urlopen(req, timeout=2).status == 201  # noqa: S310
+        assert urllib.request.urlopen(req, timeout=2).status == 200  # noqa: S310
         data = json.loads(
             urllib.request.urlopen(f"http://127.0.0.1:{port}/expenses", timeout=2).read()
         )

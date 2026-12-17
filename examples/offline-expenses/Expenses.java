@@ -124,7 +124,12 @@ public final class Expenses extends Activity {
                 sent++;
             }
             final int count = sent;
-            runOnUiThread(() -> status.setText(count == 0 ? "Sync failed, still pending" : "Synced " + count + " expense(s), history retained"));
+            final int total = rows.size();
+            runOnUiThread(() -> {
+                if (count == 0) status.setText("Sync failed, still pending");
+                else if (count < total) status.setText("Partial sync: " + count + " of " + total + " sent, remaining pending");
+                else status.setText("Synced " + count + " expense(s), history retained");
+            });
         });
     }
 

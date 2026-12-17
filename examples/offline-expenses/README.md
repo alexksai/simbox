@@ -11,7 +11,7 @@ for v in old stable broken fixed; do ./build.sh "$v"; done
 
 APKs and the private test keystore are stored below `SIMBOX_HOME/offline-expenses` and are never written to the repository. The keystore is generated once and reused, which makes signatures compatible across variants while keeping credentials out of git.
 
-Run the disposable sync service in a separate shell. It binds to loopback, prints its selected port, accepts JSON `POST /expenses`, and treats repeated expense IDs as successful no-ops. `GET /expenses` returns the canonical list. Each fork or test should start its own process and port.
+Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, accepts JSON `POST /expenses`, and treats repeated expense IDs as successful no-ops. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
 
 ```sh
 python3 service.py --port 0
@@ -21,7 +21,7 @@ The service prints the selected port. Forward that port to an Android emulator w
 
 ```sh
 adb reverse tcp:8765 tcp:<actual-port>
-python3 service.py --port <actual-port> --instance run-1
+# Keep the service running on its printed port.
 ```
 
-Use a unique `--instance` for each run. The service removes its temporary state directory when the run is complete. When `--data-dir` is omitted, state is rooted under `$SIMBOX_HOME/offline-expenses` and each default invocation receives a private run directory. Stop the service and remove that run directory during teardown.
+Use a unique `--instance` for each run. When `--data-dir` is omitted, state is rooted under `$SIMBOX_HOME/offline-expenses` and each default invocation receives a private run directory. Stop the one service after the run and remove its instance directory during teardown.
