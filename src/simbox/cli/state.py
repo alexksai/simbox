@@ -60,7 +60,7 @@ def register_state_parsers(
         "state",
         parents=[json_parent],
         allow_abbrev=False,
-        help="Pack, verify, extract, diff, capture, and restore portable .simstate fixtures.",
+        help="Pack, verify, extract, fork, diff, capture, and restore portable .simstate fixtures.",
     )
     state_sub = state_p.add_subparsers(dest="state_cmd", required=True)
 
@@ -134,6 +134,20 @@ def register_state_parsers(
     ext_p.add_argument("state_file", help="Path to .simstate archive.")
     ext_p.add_argument("dest_dir", help="Destination directory.")
     ext_p.add_argument("--overwrite", action="store_true", help="Replace existing destination.")
+
+    fork_p = state_sub.add_parser(
+        "fork",
+        parents=[child_json],
+        allow_abbrev=False,
+        help="Create a private writable workspace from a verified local .simstate fixture.",
+    )
+    fork_p.add_argument("state_file", help="Path to .simstate archive.")
+    fork_p.add_argument(
+        "--name", required=True, help="New workspace name under SIMBOX_HOME/state-forks."
+    )
+    fork_p.add_argument(
+        "--parent-sha256", required=True, help="Expected lowercase SHA-256 of the archive bytes."
+    )
 
     diff_p = state_sub.add_parser(
         "diff",
@@ -284,6 +298,19 @@ def handle_state_command(
                 f"Extracted .simstate {fixture.state_id} ({len(fixture.member_hashes)} file(s)) "
                 f"-> {dest_dir}"
             )
+        return 0
+
+    if cmd == "fork":
+        fork = resolve_attr("fork_simstate")(
+            paths,
+            require_cli_path(args.state_file, "state_file", err_cls=FabricError),
+            name=args.name,
+            parent_sha256=args.parent_sha256,
+        )
+        if want_json:
+            emit_fabric_json({"ok": True, **fork.to_dict()}, domain="state")
+        else:
+            print_output(f"Forked .simstate {fork.parent_state_id} -> {fork.workspace}")
         return 0
 
     if cmd == "diff":

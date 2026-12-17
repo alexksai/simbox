@@ -23,6 +23,36 @@ For a real comparison, follow [Build once on a Mac and compare on Linux](../exam
 You can also run that example with fixture devices on a single development machine. For Android,
 check [driver capabilities](PARITY.md) before selecting APK verification or a visual sweep.
 
+## Fork a local app fixture
+
+Run this in an empty directory. Each fork extracts its own writable files.
+No simulator or VM needs to be running.
+
+```bash
+export SIMBOX_HOME="$PWD/home"
+mkdir -p seed/Documents
+echo original > seed/Documents/value
+simbox state pack parent.simstate --name seed --bundle-id com.example.demo --files-dir seed
+sha256sum parent.simstate > parent.sha256
+digest=$(cut -d' ' -f1 parent.sha256)
+for name in a b; do
+  simbox state fork parent.simstate --name "$name" --parent-sha256 "$digest" --json
+done
+echo changed > "$SIMBOX_HOME/state-forks/a/files/Documents/value"
+cmp seed/Documents/value "$SIMBOX_HOME/state-forks/b/files/Documents/value"
+sha256sum -c parent.sha256
+```
+
+A silent `cmp` and `parent.simstate: OK` confirm that B and the parent
+are unchanged. For an archive from someone else, obtain the expected SHA-256
+from a trusted source. Simbox checks the archive digest and verifies the
+fixture contents before publishing. If two writers choose the same name,
+only one succeeds. Existing workspaces are preserved.
+
+The JSON result and each workspace’s `fork.json` record the parent state ID,
+archive digest, workspace path and restore method. The metadata describes
+the initial extraction. Editing files does not update it or affect a live device.
+
 ## Optional Linux simulator setup
 
 The steps below set up an iPhone on a Linux desktop. Budget time for two large downloads,
