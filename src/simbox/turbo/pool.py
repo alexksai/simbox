@@ -1896,12 +1896,12 @@ class TurboPoolMixin(TurboAutomationMixin):
                     )
                     if not late:
                         break
-                    _freeze_budget(clean_timeout, retry_deadline)
                     if attempt == _SIGSTOP_RETRIES:
                         raise FreezeIdentityMismatchError(
                             f"Refusing pinned freeze for {clean_dev!r}: unstopped "
                             f"process(es) {late!r} after SIGSTOP retries."
                         )
+                    _freeze_budget(clean_timeout, retry_deadline)
                     if retry_deadline is None:
                         retry_deadline = time.monotonic() + min(
                             clean_timeout, _SIGSTOP_RETRY_SECONDS
