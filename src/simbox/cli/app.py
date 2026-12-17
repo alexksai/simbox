@@ -420,7 +420,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             _JSON_USAGE_ERRORS.reset(token)
 
         if args.command is None:
-            parser.print_help()
+            try:
+                parser.print_help()
+                sys.stdout.flush()
+            except BrokenPipeError:
+                _silence_broken_stdout()
+                return int(ExitCode.BROKEN_PIPE)
             return int(ExitCode.OK)
         want_json = bool(getattr(args, "json", False))
         structured_rc = _use_structured_exit_codes()
