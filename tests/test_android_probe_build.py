@@ -16,6 +16,10 @@ def test_probe_package_identity(tmp_path: Path, isolated: bool) -> None:
     # Stop at link so the test never generates credentials or signs an APK.
     tools = tmp_path / "build-tools/35.0.0"
     tools.mkdir(parents=True)
+    # subprocess.run bounds the whole fixture, including hosts without GNU timeout.
+    timeout = tmp_path / "timeout"
+    timeout.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    timeout.chmod(0o700)
     for tool in (tmp_path / "javac", tools / "d8"):
         tool.write_text("#!/bin/sh\nexit 0\n")
         tool.chmod(0o700)
