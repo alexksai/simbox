@@ -137,6 +137,24 @@ class _SimboxArgumentParser(argparse.ArgumentParser):
 
     double_dash_tail_dest: str | None = None
 
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        """Flush argparse output before ``SystemExit`` reaches interpreter shutdown.
+
+        Help and version actions call ``ArgumentParser.exit`` directly, so the
+        outer ``main`` exception handler cannot translate a pipe closed by the
+        consumer.  Flushing here makes that path deterministic and replaces the
+        Python stream after ``EPIPE`` so shutdown does not emit a second error.
+        """
+        if message:
+            self._print_message(message, sys.stderr)
+        if status == 0:
+            try:
+                sys.stdout.flush()
+            except BrokenPipeError:
+                _silence_broken_stdout()
+                raise SystemExit(int(ExitCode.BROKEN_PIPE)) from None
+        raise SystemExit(status)
+
     def error(self, message: str) -> NoReturn:
         if _JSON_USAGE_ERRORS.get():
             raise _CliUsageError(message)
