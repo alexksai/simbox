@@ -24,6 +24,7 @@ public final class Expenses extends Activity {
     private static final String PREFS = "expenses";
     private static final String ROWS = "rows";
     private static final String LAST_VARIANT = "last_variant";
+    private static final String INITIALIZED = "initialized";
     private final List<String> rows = new ArrayList<>();
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private TextView listing;
@@ -63,7 +64,7 @@ public final class Expenses extends Activity {
 
     private void seedRows() {
         String previous = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LAST_VARIANT, "");
-        if (rows.isEmpty()) {
+        if (!getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(INITIALIZED, false)) {
             rows.add("e-coffee|coffee|4.50|EUR");
             rows.add("e-lunch|lunch|12.00|EUR");
         }
@@ -71,7 +72,7 @@ public final class Expenses extends Activity {
             rows.remove("e-lunch|lunch|12.00|EUR");
         }
         persist();
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LAST_VARIANT, variant).commit();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LAST_VARIANT, variant).putBoolean(INITIALIZED, true).commit();
     }
 
     private void persist() {

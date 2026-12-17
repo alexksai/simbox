@@ -14,9 +14,11 @@ def test_fixture_sources_are_self_contained() -> None:
     assert "pending=coffee" in (ROOT / "build.sh").read_text()
 
 
-def test_sync_service_is_duplicate_safe() -> None:
+def test_sync_service_is_duplicate_safe(tmp_path: Path) -> None:
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "service.py"), "--port", "0"], stdout=subprocess.PIPE, text=True
+        [sys.executable, str(ROOT / "service.py"), "--port", "0", "--data-dir", str(tmp_path)],
+        stdout=subprocess.PIPE,
+        text=True,
     )
     assert proc.stdout is not None
     port = int(proc.stdout.readline().strip())

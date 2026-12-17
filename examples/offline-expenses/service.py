@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -56,7 +57,11 @@ class Store:
                         raise ConflictError("expense id payload mismatch")
                     return False
             self.items.append(item)
-            self.save()
+            try:
+                self.save()
+            except OSError:
+                self.items.pop()
+                raise
             return True
 
 
@@ -98,7 +103,12 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("schema")
             amount = item["amount"]
-            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount <= 0:
+            if (
+                isinstance(amount, bool)
+                or not isinstance(amount, (int, float))
+                or not math.isfinite(amount)
+                or amount <= 0
+            ):
                 raise ValueError("amount")
             if not legacy and (
                 not isinstance(item["description"], str) or not 1 <= len(item["description"]) <= 120
