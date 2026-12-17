@@ -35,6 +35,24 @@ The results below were **live-verified** on an ordinary `x86_64` Linux laptop (*
 | **Accessibility (AX) snapshot** | `simbox turbo snapshot iphone18 --text` | Live SwiftUI tree (`@e6`, `@e7`) | **0.46 s** |
 | Slim 9-platform Xcode 27.2 SDK | `xtool sdk install --slim` | All 9 Apple SDKs (`ready_sim: true`) | **3.1 GiB** |
 
+## Candidate verification
+
+On 17 December 2026, the 0.2.0 candidate at [15b13b7](https://github.com/anshpay/simbox/commit/15b13b77dff167836e049f49872f6b38325452e5)
+ran on a shared Linux x86_64 host with a Ryzen 7 PRO 5850U, 14.9 GiB RAM and AMD RADV Renoir.
+
+- **Android 15.** Simbox installed an APK from its content store on a disposable emulator.
+  A device adapter launched the app and captured two matching 1080 × 2340 screenshots.
+  The sweep produced offline HTML reports and a trace that passed inspection.
+  A separate x86_64 app build reached first display in a median 1.451 seconds across five
+  relaunches. The original ARM build installed but crashed on launch. The test stopped at sign-in.
+- **iPhone 18 Pro on x86sim 0.12.6.** One new iOS 27.2 simulator reached Home in 160.73 seconds
+  with a populated translation cache. Five reboots took 31.70 to 37.06 seconds, median 34.44.
+  This leaves first boot with an empty cache unmeasured.
+- **SIGSTOP fallback.** Across five thaws, median internal process resume took 40.35 ms and median
+  command time was 285 ms. One immediate inventory reported Home and responsiveness alongside
+  a hung state and a missing input listener. That cycle had no delayed sample. These measurements
+  establish neither time to usable input nor cgroup freezer performance.
+
 ## Hardware support
 
 | Host Hardware | Simulator Backend (`simbox native`) | macOS VM Backend (`simbox vm`) | Automatic Host Tuning |

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `simbox turbo thaw DEVICE --wait-ready SECONDS` checks simulator identity and waits for healthy Home inventory after resuming processes. Plain thaw retains its existing behavior.
 - The generated `verify-pr` workflow now checks the project and expands planned sweep cases offline. A Linux and Mac example covers remote build, verified artifact transfer, visual comparison and replay with a loopback regression test.
 - `simbox setup`: one guided, resumable command that installs the simulator engine, Apple parts, and runtime, and creates a simulator. `--dev` adds the app build tools and `--dry-run` only reports what is missing.
 - Everyday commands `status`, `start`, `stop`, `open`, `screenshot`, `new`, and `run`. They accept plain device names such as `ipad`, and need no name at all when there is only one simulator.

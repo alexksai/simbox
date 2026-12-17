@@ -97,7 +97,7 @@ Visual sweeps run on `linux-x86sim`, `mac-native` and `android`. Available UI ax
 
 ## Slice 4A — Mobile Mesh Drivers & Fabric Speed Optimizations *(Implemented)*
 
-The additional drivers cover device lifecycle and selected app operations. Live Darwin and Android sign-off remains open.
+The additional drivers cover device lifecycle and selected app operations. The [Android 15 check](docs/benchmarks.md#candidate-verification) covers installation and an adapter-assisted sweep. Live Darwin sign-off remains open.
 
 - **Mobile Mesh Drivers**
   - `android` — KVM/HVF Android Emulator + ADB driver (`simbox/fabric/drivers/android.py`) with stable AVD identity, Quick Boot snapshots, binary `exec-out screencap -p`, and host GPU / SwiftShader fallback.
@@ -128,7 +128,7 @@ The additional drivers cover device lifecycle and selected app operations. Live 
 
 ### Remaining work
 
-Verify the Darwin and Android drivers on live hosts. Tart app operations still need explicit guest sessions. Physical iOS screenshot capture remains unavailable.
+Verify the Darwin drivers on live hosts and run a direct Android driver comparison across emulators. Tart app operations still need explicit guest sessions. Physical iOS screenshot capture remains unavailable.
 
 ---
 

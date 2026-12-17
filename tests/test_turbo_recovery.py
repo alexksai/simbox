@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from simbox.errors import IphoneBridgeError
+from simbox.errors import HostCheckError, IphoneBridgeError
 from simbox.native import models
 from simbox.paths import SimboxPaths
 from simbox.turbo import FrozenDeviceRecord, NativeTurboClient, freeze, inspect_app_bundle, pool
@@ -305,3 +305,85 @@ def test_tailnet_maximum_hold_includes_setup_time(
     monkeypatch.setattr(models, "run_bounded", run)
     assert NativeTurboClient(binary_path=exe).dev_device_tailnet("localhost", hold=86400) == "ok"
     assert timeouts == [86460.0]
+
+
+def test_wait_ready_after_transient_hung_inventory(
+    device: Device, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from simbox.cli import main
+
+    device.freeze()
+    now = [1.0]
+    monkeypatch.setattr(pool.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pool.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    ready = {
+        "name": "phone",
+        "id": UUID,
+        "state": "running",
+        "responsive": True,
+        "home": True,
+        "hung": False,
+    }
+    rows = iter(
+        [
+            {**ready, "state": "unresponsive", "hung": True, "hung_reason": "input down"},
+            {**ready, "responsive": False},
+            ready,
+        ]
+    )
+    budgets: list[float] = []
+
+    def inventory(*, timeout: float) -> list[dict[str, Any]]:
+        if (101, signal.SIGCONT) not in device.signals:
+            return device.inventory(timeout=timeout)
+        budgets.append(timeout)
+        return [next(rows)]
+
+    monkeypatch.setattr(device.client, "_list_devices_fn", inventory)
+    thaw = device.client.thaw_device
+    monkeypatch.setattr(
+        device.client, "thaw_device", lambda name, **kw: thaw(name, proc_root=device.proc, **kw)
+    )
+    monkeypatch.setattr("simbox.cli.NativeTurboClient", lambda **kw: device.client)
+    assert main(["turbo", "thaw", "phone", "--wait-ready", "5", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] and result["ready"] and result["ready_ms"] > result["wake_ms"]
+    assert len(budgets) == 3 and 0 < budgets[2] < budgets[1] < budgets[0] <= 5
+    assert device.signals.count((101, signal.SIGCONT)) == 1
+
+
+@pytest.mark.parametrize("fault", ["changed", "duplicate", "timeout", "late", "invalid"])
+def test_thaw_readiness_fails_closed(
+    device: Device, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    device.freeze()
+    now = [1.0]
+    monkeypatch.setattr(pool.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pool.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+
+    def inventory(*, timeout: float) -> list[dict[str, Any]]:
+        if (101, signal.SIGCONT) not in device.signals:
+            return device.inventory(timeout=timeout)
+        row = {
+            "name": "phone",
+            "id": UUID,
+            "home": True,
+            "state": "running",
+            "responsive": True,
+            "hung": fault == "timeout",
+        }
+        if fault == "changed":
+            row["id"] = "22222222-aaaa-4bbb-8ccc-111111111111"
+        if fault == "late":
+            now[0] += timeout + 1
+        return [row, row] if fault == "duplicate" else [row]
+
+    monkeypatch.setattr(device.client, "_list_devices_fn", inventory)
+    thaw = device.client.thaw_device
+    monkeypatch.setattr(
+        device.client, "thaw_device", lambda name, **kw: thaw(name, proc_root=device.proc, **kw)
+    )
+    with pytest.raises((IphoneBridgeError, HostCheckError)):
+        device.client.thaw_and_wait("phone", timeout=float("nan") if fault == "invalid" else 1)
+    assert device.signals.count((101, signal.SIGCONT)) == (0 if fault == "invalid" else 1)
+    assert bool(device.client.list_frozen_devices()) == (fault == "invalid")
