@@ -128,7 +128,7 @@ The additional drivers cover device lifecycle and selected app operations. The [
 
 ### Remaining work
 
-Verify the Darwin drivers on live hosts and run a direct Android driver comparison across emulators. Tart app operations still need explicit guest sessions. Physical iOS screenshot capture remains unavailable.
+Verify the Darwin drivers on live hosts and run a direct Android driver comparison across emulators. The acceptance harness can use an explicit Tart guest session. General driver app operations remain unavailable. Physical iOS screenshot capture remains unavailable.
 
 ---
 
