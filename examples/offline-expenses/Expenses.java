@@ -64,24 +64,20 @@ public final class Expenses extends Activity {
 
     private void seedRows() {
         String previous = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LAST_VARIANT, "");
-        if (!getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(INITIALIZED, false)) {
+        if (rows.isEmpty() && !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(INITIALIZED, false)) {
             rows.add("e-coffee|coffee|4.50|EUR");
             rows.add("e-lunch|lunch|12.00|EUR");
         }
         if ("broken".equals(variant) && "old".equals(previous)) {
             rows.remove("e-lunch|lunch|12.00|EUR");
         }
-        persist();
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LAST_VARIANT, variant).putBoolean(INITIALIZED, true).commit();
-    }
-
-    private void persist() {
         StringBuilder value = new StringBuilder();
         for (String row : rows) {
             if (value.length() > 0) value.append('\n');
             value.append(row);
         }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ROWS, value.toString()).commit();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ROWS, value.toString())
+                .putString(LAST_VARIANT, variant).putBoolean(INITIALIZED, true).commit();
     }
 
     private void render() {

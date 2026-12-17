@@ -25,3 +25,5 @@ adb reverse tcp:8765 tcp:<actual-port>
 ```
 
 Use a unique `--instance` for each run. When `--data-dir` is omitted, state is rooted under `$SIMBOX_HOME/offline-expenses` and each default invocation receives a private run directory. Stop the one service after the run and remove its instance directory during teardown.
+
+Only a missing `expenses.json` starts a new history. If the file is unreadable or invalid, the service refuses to start. If it changes unexpectedly during a run, updates are rejected. Stop the service, restore a valid copy or correct its permissions, then restart with the same instance. Never share one instance between writers.
