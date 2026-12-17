@@ -265,48 +265,6 @@ def test_smart_install_tracks_bundle_id_links_and_holds_lock(
     assert sum(reads) == 300000
 
 
-def test_appimage_probe_and_retry_share_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    exe = tmp_path / "x86sim.AppImage"
-    exe.touch(mode=0o700)
-    now = [1.0]
-    timeouts = []
-    monkeypatch.delenv("APPIMAGE_EXTRACT_AND_RUN", raising=False)
-    monkeypatch.setattr(models.time, "monotonic", lambda: now[0])
-
-    def fuse(*, timeout: float) -> bool:
-        timeouts.append(timeout)
-        now[0] += 0.1
-        return True
-
-    def run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        timeouts.append(timeout)
-        now[0] += 0.2
-        return subprocess.CompletedProcess(cmd, 0 if len(timeouts) == 3 else 1, "", "libfuse.so.2")
-
-    monkeypatch.setattr(models, "has_usable_fuse", fuse)
-    monkeypatch.setattr(models, "run_bounded", run)
-    models.run_x86sim(exe, ["ps"], timeout=0.5)
-    assert timeouts == pytest.approx([0.125, 0.4, 0.2])
-
-
-def test_tailnet_maximum_hold_includes_setup_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    exe = tmp_path / "x86sim"
-    exe.touch(mode=0o700)
-    timeouts = []
-
-    def run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        timeouts.append(timeout)
-        return subprocess.CompletedProcess(cmd, 0, "ok", "")
-
-    monkeypatch.setattr(models, "run_bounded", run)
-    assert NativeTurboClient(binary_path=exe).dev_device_tailnet("localhost", hold=86400) == "ok"
-    assert timeouts == [86460.0]
-
-
 def test_wait_ready_after_transient_hung_inventory(
     device: Device, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -387,3 +345,45 @@ def test_thaw_readiness_fails_closed(
         device.client.thaw_and_wait("phone", timeout=float("nan") if fault == "invalid" else 1)
     assert device.signals.count((101, signal.SIGCONT)) == (0 if fault == "invalid" else 1)
     assert bool(device.client.list_frozen_devices()) == (fault == "invalid")
+
+
+def test_appimage_probe_and_retry_share_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "x86sim.AppImage"
+    exe.touch(mode=0o700)
+    now = [1.0]
+    timeouts = []
+    monkeypatch.delenv("APPIMAGE_EXTRACT_AND_RUN", raising=False)
+    monkeypatch.setattr(models.time, "monotonic", lambda: now[0])
+
+    def fuse(*, timeout: float) -> bool:
+        timeouts.append(timeout)
+        now[0] += 0.1
+        return True
+
+    def run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        timeouts.append(timeout)
+        now[0] += 0.2
+        return subprocess.CompletedProcess(cmd, 0 if len(timeouts) == 3 else 1, "", "libfuse.so.2")
+
+    monkeypatch.setattr(models, "has_usable_fuse", fuse)
+    monkeypatch.setattr(models, "run_bounded", run)
+    models.run_x86sim(exe, ["ps"], timeout=0.5)
+    assert timeouts == pytest.approx([0.125, 0.4, 0.2])
+
+
+def test_tailnet_maximum_hold_includes_setup_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "x86sim"
+    exe.touch(mode=0o700)
+    timeouts = []
+
+    def run(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(models, "run_bounded", run)
+    assert NativeTurboClient(binary_path=exe).dev_device_tailnet("localhost", hold=86400) == "ok"
+    assert timeouts == [86460.0]
