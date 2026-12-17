@@ -82,3 +82,19 @@ Omit all receipts to see the empty matrix. The offline command returns nonzero
 until all six have live app evidence. Missing, mocked and failed rows cannot
 pass. The separate signing column records policy limits. Even a complete app
 matrix leaves lifecycle, cloud CI and release approval as separate gates.
+
+Failed probe receipts keep `failure_class` and add `failure_stage`. For example,
+`"failure_stage": "boot"` means boot failed before installation. Use the stage
+to locate the failed operation. It does not identify the underlying cause.
+
+- `artifact` covers staging and digest checks. `revision` checks the packaged probe.
+- `preflight` covers backend eligibility and guest readiness.
+- `ensure`, `boot`, `install`, `launch` and `screenshot` identify device operations
+  when the backend reports them. `verification` covers incomplete simulator
+  evidence without a known failing operation.
+- `frame` checks the captured image against the requested revision.
+- `phone` covers the physical iOS action and its evidence checks.
+
+The matrix accepts older failed receipts without a stage. It rejects unknown
+stages and stages on other statuses. Invalid command options and malformed
+revision arguments still fail before a probe receipt is issued.
