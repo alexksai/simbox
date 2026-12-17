@@ -368,13 +368,21 @@ def _handle_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
 
 def _silence_broken_stdout() -> None:
-    """Redirect stdout fd to /dev/null so interpreter shutdown flush never exits 120."""
+    """Replace stdout so shutdown flushes cannot report the broken pipe.
+
+    Do not replace the descriptor underneath ``sys.stdout``.  Test runners and
+    embedders may own that descriptor and still need to read it during their
+    teardown.  A descriptor-level ``dup2`` therefore turns an otherwise
+    handled broken pipe into an ``EBADF`` during pytest capture teardown.
+    """
     try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, sys.stdout.fileno())
-        finally:
-            os.close(devnull)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        sys.stdout = open(  # noqa: SIM115 - intentionally retained until process shutdown
+            os.devnull,
+            "w",
+            encoding=encoding,
+            errors="backslashreplace",
+        )
     except (OSError, ValueError):
         pass
 
