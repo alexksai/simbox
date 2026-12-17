@@ -16,3 +16,12 @@ Run the disposable sync service in a separate shell. It binds to loopback, print
 ```sh
 python3 service.py --port 0
 ```
+
+The service prints the selected port. Forward that port to an Android emulator with ADB, then set the fixture's loopback endpoint to the forwarded port when exercising a device.
+
+```sh
+adb reverse tcp:8765 tcp:<actual-port>
+python3 service.py --port <actual-port> --instance run-1
+```
+
+Use a unique `--instance` for each run. The service removes its temporary state directory when the run is complete. When `--data-dir` is omitted, state is rooted under `$SIMBOX_HOME/offline-expenses` and each default invocation receives a private run directory. Stop the service and remove that run directory during teardown.

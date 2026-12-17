@@ -11,10 +11,22 @@ import os
 import re
 import tempfile
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_BODY = 4096
+
+
+def valid_amount(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
+
+
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -103,12 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("schema")
             amount = item["amount"]
-            if (
-                isinstance(amount, bool)
-                or not isinstance(amount, (int, float))
-                or not math.isfinite(amount)
-                or amount <= 0
-            ):
+            if not valid_amount(amount):
                 raise ValueError("amount")
             if not legacy and (
                 not isinstance(item["description"], str) or not 1 <= len(item["description"]) <= 120
@@ -138,7 +145,11 @@ def main() -> None:
     args = parser.parse_args()
     if not ID_RE.fullmatch(args.instance):
         parser.error("invalid instance")
-    root = (args.data_dir or Path.home() / ".local/share/simbox/offline-expenses") / args.instance
+    home = os.environ.get("SIMBOX_HOME", str(Path.home() / ".local/share/simbox"))
+    base = args.data_dir or Path(home) / "offline-expenses"
+    if args.instance == "default" and args.data_dir is None:
+        args.instance = f"run-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    root = base / args.instance
     Handler.store = Store(root)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(server.server_address[1], flush=True)  # noqa: T201

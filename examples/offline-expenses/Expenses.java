@@ -109,7 +109,7 @@ public final class Expenses extends Activity {
         StringBuilder text = new StringBuilder();
         for (String row : rows) {
             String[] parts = row.split("\\|", -1);
-            if (parts.length == 4) text.append(parts[1]).append("  ").append(parts[2]).append(' ').append(parts[3]).append("\\n");
+            if (parts.length == 4) text.append(parts[1]).append("  ").append(parts[2]).append(' ').append(parts[3]).append('\n');
         }
         listing.setText(text.toString());
     }
