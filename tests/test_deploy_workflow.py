@@ -194,7 +194,7 @@ def test_staging_push_retry(tmp_path: Path, failure: str, attempts: int, success
             push)
                 echo "$2" >> attempts
                 if [[ "$FAULT" == denied ]]; then echo 'denied' >&2; return 1; fi
-                if [[ "$FAULT" == transient && $(wc -l < attempts) == 2 ]]; then
+                if [[ "$FAULT" == transient && $(wc -l < attempts) -eq 2 ]]; then
                     return 0
                 fi
                 echo 'unknown blob' >&2
