@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import plistlib
@@ -16,7 +17,7 @@ from apk_fixtures import apk_bytes
 
 from simbox.cli import main
 from simbox.errors import FabricError
-from simbox.fabric import acceptance
+from simbox.fabric import acceptance, verify
 from simbox.fabric.acceptance import PROVENANCE, ProbeTarget, acceptance_matrix, run_probe
 from simbox.fabric.artifacts import fingerprint_artifact
 from simbox.fabric.models import (
@@ -164,6 +165,29 @@ def test_revision_probe(
     assert wrong_revision["failure_stage"] == "revision"
     assert wrong_digest["failure_stage"] == "artifact"
     registry.get.assert_not_called()
+    install = bridge.install_app if guest else driver.install_app
+    with monkeypatch.context() as staging:
+        staging.setattr(
+            acceptance if guest else verify,
+            "materialize_artifact_for_install",
+            Mock(side_effect=OSError(errno.ENOSPC, "disk full")),
+        )
+        failed = run_probe(paths, REV, target, confirm=True)
+        install.assert_not_called()
+        assert failed["failure_stage"] == "artifact"
+
+    if guest:
+        install.side_effect = FabricError("install failed")
+    else:
+        install.return_value = replace(
+            result, ok=False, data={"error_domain": "artifact_transfer", "error_type": "OSError"}
+        )
+    assert run_probe(paths, REV, target, confirm=True)["failure_stage"] == "install"
+    install.assert_called_once()
+    install.reset_mock(side_effect=True)
+    if not guest:
+        install.return_value = result
+
     receipt = run_probe(paths, REV, target, confirm=True)
     assert receipt["status"] == "live"
     assert "failure_stage" not in receipt

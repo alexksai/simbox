@@ -175,8 +175,9 @@ def _simulator(
         if len(matches) != 1 or matches[0].state != "Booted" or not matches[0].is_available:
             raise FabricError("The guest simulator must already be booted")
         bridge.wait_booted(udid)
-        progress.stage = "install"
+        progress.stage = "artifact"
         app = materialize_artifact_for_install(store, target.digest, work)
+        progress.stage = "install"
         bridge.install_app(udid, app)
         progress.stage = "launch"
         bridge.launch_app(udid, target.bundle, auto_unwedge=False)
@@ -196,7 +197,9 @@ def _simulator(
     run = run_local_verification(driver, plan, store, work=work)
     progress.stage = "verification"
     if not run.ok:
-        if run.stage in _DEVICE_STAGES:
+        if run.stage == "install" and run.materialization_failed:
+            progress.stage = "artifact"
+        elif run.stage in _DEVICE_STAGES:
             progress.stage = run.stage
         raise FabricError("Incomplete verification")
     if (
