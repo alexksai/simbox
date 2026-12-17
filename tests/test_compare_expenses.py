@@ -67,6 +67,7 @@ def compare(base: int, candidate: int) -> subprocess.CompletedProcess[str]:
         ([*FULL, LUNCH], "duplicated", "e-lunch"),
         ([COFFEE, LUNCH | {"amount": 12.01}], "amount", "e-lunch"),
         ([*FULL, LUNCH | {"id": "extra"}], "unexpected", "extra"),
+        ([*FULL, LUNCH | {"id": "expense:3"}], "unexpected", "expense:3"),
     ],
 )
 def test_history(rows: object, reason: str | None, key: str | None) -> None:
@@ -94,9 +95,33 @@ def test_shared_loss_and_same_port() -> None:
     assert report["first_difference"]["service"] == "baseline"
 
 
-@pytest.mark.parametrize("rows", [None, [COFFEE | {"amount": True}], ["x" * 65536]])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        None,
+        [COFFEE | {"id": 3}],
+        [COFFEE | {"amount": "1"}],
+        [COFFEE | {"amount": True}],
+        ["x" * 65536],
+    ],
+)
 def test_invalid_history_is_not_a_regression(rows: object) -> None:
     with service(FULL) as base, service(rows) as candidate:
         result = compare(base, candidate)
     assert result.returncode == 2
     assert json.loads(result.stdout)["service"] == "candidate"
+
+
+def test_unexpected_id_is_escaped_in_single_line_report() -> None:
+    key = 'expense:3"\n\x1b[31m'
+    rows = [*FULL, LUNCH | {"id": "z"}, LUNCH | {"id": key}]
+    with service(FULL) as base, service(rows) as candidate:
+        result = compare(base, candidate)
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [result.stdout.rstrip("\n")]
+    assert "\x1b" not in result.stdout
+    assert json.loads(result.stdout)["first_difference"] == {
+        "service": "candidate",
+        "reason": "unexpected",
+        "id": key,
+    }

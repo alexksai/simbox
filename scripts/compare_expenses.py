@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import signal
 import sys
 from decimal import Decimal, InvalidOperation
@@ -39,7 +38,6 @@ def read_history(port: int) -> dict[str, list[Decimal]]:
         key, amount = row.get("id"), row.get("amount")
         if (
             not isinstance(key, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", key)
             or not isinstance(amount, Decimal)
             or amount <= 0
             or row.get("currency") != "EUR"
