@@ -1,18 +1,39 @@
 from __future__ import annotations
-import json, subprocess, sys, threading, urllib.request
+
+import json
+import subprocess
+import sys
+import urllib.request
 from pathlib import Path
-ROOT=Path(__file__).parents[1]/"examples"/"offline-expenses"
+
+ROOT = Path(__file__).parents[1] / "examples" / "offline-expenses"
+
+
 def test_fixture_sources_are_self_contained() -> None:
- assert "org.simbox.offlineexpenses" in (ROOT/"AndroidManifest.xml").read_text()
- assert "pending=coffee" in (ROOT/"build.sh").read_text()
+    assert "org.simbox.offlineexpenses" in (ROOT / "AndroidManifest.xml").read_text()
+    assert "pending=coffee" in (ROOT / "build.sh").read_text()
+
+
 def test_sync_service_is_duplicate_safe() -> None:
- proc=subprocess.Popen([sys.executable,str(ROOT/"service.py"),"--port","0"],stdout=subprocess.PIPE,text=True)
- assert proc.stdout is not None; port=int(proc.stdout.readline().strip())
- try:
-  payload=json.dumps({"id":"e1","amount":4.5}).encode()
-  req=urllib.request.Request(f"http://127.0.0.1:{port}/expenses",payload=payload,method="POST",headers={"Content-Type":"application/json"})
-  assert urllib.request.urlopen(req,timeout=2).status==201
-  assert urllib.request.urlopen(req,timeout=2).status==200
-  data=json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/expenses",timeout=2).read())
-  assert data==[{"amount":4.5,"id":"e1"}]
- finally: proc.terminate(); proc.wait(timeout=2)
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "service.py"), "--port", "0"], stdout=subprocess.PIPE, text=True
+    )
+    assert proc.stdout is not None
+    port = int(proc.stdout.readline().strip())
+    try:
+        payload = json.dumps({"id": "e1", "amount": 4.5}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/expenses",
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert urllib.request.urlopen(req, timeout=2).status == 201
+        assert urllib.request.urlopen(req, timeout=2).status == 200
+        data = json.loads(
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/expenses", timeout=2).read()
+        )
+        assert data == [{"amount": 4.5, "id": "e1"}]
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
