@@ -24,10 +24,13 @@ public final class Expenses extends Activity {
     private static final String LAST_VARIANT = "last_variant";
     private static final String INITIALIZED = "initialized";
     private final List<String> rows = new ArrayList<>();
+    private static final String PENDING = "pending";
+    private static final String ACKED = "acked";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private TextView listing;
     private TextView status;
     private String variant;
+    private String previousVariant;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -61,21 +64,29 @@ public final class Expenses extends Activity {
     }
 
     private void seedRows() {
-        String previous = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LAST_VARIANT, "");
+        previousVariant = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LAST_VARIANT, "");
         if (rows.isEmpty() && !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(INITIALIZED, false)) {
-            rows.add("e-coffee|coffee|4.50|EUR");
-            rows.add("e-lunch|lunch|12.00|EUR");
+            rows.add("e-coffee|coffee|4.50|EUR|pending");
+            rows.add("e-lunch|lunch|12.00|EUR|pending");
         }
-        if ("broken".equals(variant) && "old".equals(previous)) {
-            rows.remove("e-lunch|lunch|12.00|EUR");
-        }
+        // Upgrade is deliberately non-destructive. The broken release demonstrates the
+        // historical bug at reconnect, after the old data has already been retained.
+        persistRows(variant);
+    }
+
+    private void persistRows(String nextVariant) {
         StringBuilder value = new StringBuilder();
         for (String row : rows) {
             if (value.length() > 0) value.append('\n');
-            value.append(row);
+            value.append(normalize(row));
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ROWS, value.toString())
-                .putString(LAST_VARIANT, variant).putBoolean(INITIALIZED, true).commit();
+                .putString(LAST_VARIANT, nextVariant).putBoolean(INITIALIZED, true).commit();
+    }
+
+    private String normalize(String row) {
+        String[] parts = row.split("\\|", -1);
+        return ExpenseState.normalize(row);
     }
 
     private void render() {
@@ -103,7 +114,7 @@ public final class Expenses extends Activity {
         StringBuilder text = new StringBuilder();
         for (String row : rows) {
             String[] parts = row.split("\\|", -1);
-            if (parts.length == 4) text.append(parts[1]).append("  ").append(parts[2]).append(' ').append(parts[3]).append('\n');
+            if (parts.length >= 4) text.append(parts[1]).append("  ").append(parts[2]).append(' ').append(parts[3]).append(" [").append(parts.length > 4 ? parts[4] : "pending").append("]\n");
         }
         listing.setText(text.toString());
     }
@@ -112,9 +123,22 @@ public final class Expenses extends Activity {
         status.setText("Syncing…");
         io.execute(() -> {
             int sent = 0;
-            for (String row : new ArrayList<>(rows)) {
+            // The old-to-broken defect occurs only when reconnecting, never while
+            // launching or restarting. All other upgrade paths retain both records.
+            if ("broken".equals(variant) && "old".equals(previousVariant)) {
+                List<String> retained = ExpenseState.reconnect(rows, variant, previousVariant);
+                rows.clear();
+                rows.addAll(retained);
+                persistRows(variant);
+            }
+            for (int i = 0; i < rows.size(); i++) {
+                String row = rows.get(i);
                 String[] parts = row.split("\\|", -1);
-                if (parts.length != 4 || !ExpenseClient.post(8765, parts)) break;
+                if (parts.length < 5 || ExpenseState.isAcked(row)) continue;
+                if (!ExpenseClient.post(8765, new String[] {parts[0], parts[1], parts[2], parts[3]})) break;
+                rows.set(i, ExpenseState.acknowledged(row));
+                persistRows(variant);
+                updateListing();
                 sent++;
             }
             final int count = sent;
