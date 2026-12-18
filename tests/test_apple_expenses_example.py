@@ -37,6 +37,7 @@ def modules(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ["--con"],
         ["--offline", "--consent"],
         ["--offline", "--runtime", "27.3"],
+        ["--offline", "--runtime", "private-path"],
         ["--consent"],
         ["--consent", "--revision", "ab" * 20],
     ],
@@ -49,6 +50,7 @@ def test_consent_alone_cannot_generate_live_evidence(tmp_path: Path, args: list[
         text=True,
         timeout=10,
     )
+    assert "private-path" not in proc.stdout
     assert proc.returncode != 0
     if proc.returncode != 2:
         report = json.loads(proc.stdout)
@@ -113,7 +115,7 @@ def test_preflight_inventory(modules: SimpleNamespace, monkeypatch: pytest.Monke
         lambda: SimpleNamespace(is_bare_metal_apple_silicon=True),
     )
     monkeypatch.setattr(p, "checkout", lambda: "ab" * 20)
-    monkeypatch.setattr(p, "command", lambda *args: "Xcode 27.2\nBuild version 123A")
+    monkeypatch.setattr(p, "command", lambda *args: "Xcode 27.2\nBuild version 17C52")
     runtime = {
         "version": "27.2",
         "identifier": p.RUNTIME_ID,
@@ -122,11 +124,38 @@ def test_preflight_inventory(modules: SimpleNamespace, monkeypatch: pytest.Monke
     }
     inventory = {"runtimes": [runtime], "devicetypes": [{"identifier": p.DEVICE}]}
     monkeypatch.setattr(p, "sim", lambda *args: json.dumps(inventory))
+    assert p.check("27.2")["selected_runtime"] == {"version": "27.2", "build": "27B123"}
     assert p.check("27.2")["ok"]
+    inventory["runtimes"] = [runtime, dict(runtime, buildversion="private-path")]
+    assert not p.check("27.2")["ok"]
+    inventory["runtimes"] = [runtime, runtime.copy()]
+    assert not p.check("27.2")["ok"]
+    other = dict(
+        runtime,
+        identifier=p.RUNTIME_ID[:-1] + "3",
+        version="27.3",
+        buildversion="24C64",
+        path="private-path",
+    )
+    inventory["runtimes"] = [
+        other,
+        dict(other, identifier="com.apple.CoreSimulator.SimRuntime.tvOS-27-3"),
+        dict(runtime, buildversion="private-path"),
+        dict(runtime, isAvailable=False),
+    ]
+    result = p.check("27.2")
+    assert not result["ok"]
+    assert result["available_runtimes"] == [{"version": "27.3", "build": "24C64"}]
+    assert "private-path" not in json.dumps(result)
+    inventory["runtimes"] = [runtime]
     runtime["version"] = "27.3"
     assert not p.check("27.2")["ok"]
     runtime.update(version="27.2", isAvailable=False)
     assert not p.check("27.2")["ok"]
+    monkeypatch.setattr(p, "sim", lambda *args: "[]")
+    assert p.check("27.2")["error"] == "invalid runtime inventory"
+    monkeypatch.setattr(p, "command", lambda *args: "private-path")
+    assert "private-path" not in json.dumps(p.check("27.2"))
 
 
 def post(url: str, rows: list[dict[str, Any]]) -> None:
@@ -202,6 +231,8 @@ def test_upgrade_sequence(
     if fault != "none":
         with pytest.raises(modules.preflight.Rejected, match=r"unexpected app state|sync mismatch"):
             experiment.upgrades()
+        if fault in ("wrong amount", "bad pending", "missing lunch"):
+            assert report["mismatch"] in ("amount", "pending", "count")
         return
     experiment.upgrades()
     assert installed == ["seed", "seed", "stable", "seed", "broken", "seed", "fixed"]
@@ -242,7 +273,7 @@ def test_failure_receipt_and_cleanup(
         return ""
 
     monkeypatch.setattr(n, "sim", sim)
-    monkeypatch.setattr(r, "check", lambda runtime: {"ok": True, "revision": revision})
+    monkeypatch.setattr(r, "check", lambda runtime: ready(revision))
     monkeypatch.setenv("SIMBOX_HOME", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["runner", "--consent", "--revision", revision])
     assert r.main() == 1
@@ -255,7 +286,11 @@ def test_failure_receipt_and_cleanup(
     )
     (receipt,) = tmp_path.rglob("receipt.*.json")
     assert receipt.stat().st_mode & 0o777 == 0o600
-    assert json.loads(receipt.read_text()) == report
+    private = json.loads(receipt.read_text())
+    assert private["observations"] == {} and "observations" not in report
+    assert private["cleanup"] == report["cleanup"] == ("deleted" if owned else "unconfirmed")
+    assert report["failure_stage"] == ("boot" if owned else "create")
+    assert report["duration_seconds"] >= 0 and report["revision"] == revision
 
 
 @pytest.mark.parametrize("passed", [0, 3])
@@ -333,3 +368,127 @@ def test_probe_and_xctest_commands(
         experiment.build(variant, version)
         assert "SWIFT_ACTIVE_COMPILATION_CONDITIONS=" + variant.upper() in commands[-1]
     assert "live_claim" not in report
+
+
+def ready(revision: str) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "revision": revision,
+        "side_effects": False,
+        "selected_runtime": {"version": "27.2", "build": "24B123"},
+    }
+
+
+@pytest.mark.parametrize("change", ["build", "revision", "missing", "both missing"])
+def test_drift_before_creation(
+    modules: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+) -> None:
+    r = modules.runner
+    revision = "ab" * 20
+    latest = ready(revision)
+    if change == "build":
+        latest["selected_runtime"]["build"] = "24B124"
+    elif change == "revision":
+        latest["revision"] = "cd" * 20
+    else:
+        latest.pop("selected_runtime")
+    initial = ready(revision)
+    if change == "both missing":
+        initial.pop("selected_runtime")
+    reports = iter([initial, latest])
+    monkeypatch.setattr(r, "check", lambda runtime: next(reports))
+    monkeypatch.setenv("SIMBOX_HOME", str(tmp_path / "simbox"))
+    monkeypatch.setattr(sys, "argv", ["runner", "--consent", "--revision", revision])
+    monkeypatch.setattr(modules.native, "sim", lambda *args: pytest.fail("unexpected simulator"))
+    assert r.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (
+        not result["live_claim"] and not result["side_effects"] and result["stage"] == "preflight"
+    )
+    assert not (tmp_path / "simbox").exists()
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_private_receipt_and_public_summary(
+    modules: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    write_fails: bool,
+) -> None:
+    from simbox.core import fs
+
+    revision = "ab" * 20
+    r = modules.runner
+    monkeypatch.setattr(r, "check", lambda runtime: ready(revision))
+    monkeypatch.setenv("SIMBOX_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["runner", "--consent", "--revision", revision])
+
+    def run(self: Any) -> None:
+        self.report.update(
+            cleanup="deleted",
+            artifacts={"seed": "private-path"},
+            retention={"stable": "preserved", "other": "private-path"},
+            xctest={
+                "totalTestCount": 3,
+                "passedTests": 3,
+                "failedTests": 0,
+                "skippedTests": 0,
+                "raw": "private-path",
+            },
+            observations={"fixed/inspect": {"raw": "private-path"}},
+        )
+
+    monkeypatch.setattr(modules.native.Experiment, "run", run)
+    write = fs.atomic_write_json
+
+    def write_receipt(path: Path, content: dict[str, Any], **kwargs: Any) -> None:
+        if write_fails and content["ok"]:
+            raise OSError("private-path")
+        write(path, content, **kwargs)
+
+    monkeypatch.setattr(fs, "atomic_write_json", write_receipt)
+    assert r.main() == int(write_fails)
+    stdout = capsys.readouterr().out
+    assert "private-path" not in stdout and "observations" not in stdout
+    summary = json.loads(stdout)
+    assert summary["ok"] is summary["live_claim"] is (not write_fails)
+    assert summary["xctest"] == {
+        "totalTestCount": 3,
+        "passedTests": 3,
+        "failedTests": 0,
+        "skippedTests": 0,
+    }
+    assert summary["retention"] == {"stable": "preserved"}
+    (receipt,) = tmp_path.rglob("receipt.*.json")
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    private = json.loads(receipt.read_text())
+    assert private["ok"] is private["live_claim"] is (not write_fails)
+    if write_fails:
+        assert summary["stage"] == "receipt" and summary["error"] == "private receipt unavailable"
+    else:
+        assert private["observations"]["fixed/inspect"]["raw"] == "private-path"
+
+
+def test_summary_rejects_nested_private_values(modules: SimpleNamespace) -> None:
+    summary = modules.runner.summary(
+        {
+            "available_runtimes": [{"version": "27.2", "build": "private-path"}],
+            "selected_runtime": {"version": "private-path", "build": "24B123"},
+            "missing_tools": ["private-path", "git"],
+            "retention": {"broken": "private-path"},
+            "xctest": {
+                "totalTestCount": 3,
+                "passedTests": True,
+                "failedTests": 0,
+                "skippedTests": 0,
+            },
+            "observations": {"raw": "private-path"},
+            "mismatch": "private-path",
+        }
+    )
+    assert summary == {"available_runtimes": [], "missing_tools": ["git"], "retention": {}}

@@ -31,8 +31,8 @@ class RuntimeInfo:
     build: str
 
 
-_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+\Z", re.ASCII)
-_BUILD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z", re.ASCII)
+_VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}\Z", re.ASCII)
+_BUILD = re.compile(r"[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?\Z", re.ASCII)
 
 
 def require(condition: bool, message: str) -> None:
@@ -66,25 +66,44 @@ def sim(*args: str) -> str:
     return command("xcrun", "simctl", *args, timeout=600 if args[0] == "bootstatus" else 60)
 
 
+def runtime_details(row: object) -> dict[str, str] | None:
+    """Project only version and build values in the expected Apple formats."""
+    if not isinstance(row, dict):
+        return None
+    version, build = row.get("version"), row.get("build")
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        return None
+    if not isinstance(build, str) or not _BUILD.fullmatch(build):
+        return None
+    return {"version": version, "build": build}
+
+
 def _runtime(row: object) -> RuntimeInfo | None:
     if not isinstance(row, dict):
         return None
-    identifier = row.get("identifier")
-    version = row.get("version")
-    build = row.get("buildversion")
-    if not all(isinstance(value, str) for value in (identifier, version, build)):
+    details = runtime_details({"version": row.get("version"), "build": row.get("buildversion")})
+    if not details:
         return None
-    if not identifier.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):
+    identifier = "com.apple.CoreSimulator.SimRuntime.iOS-" + details["version"].replace(".", "-")
+    if identifier != row.get("identifier"):
         return None
-    if _VERSION.fullmatch(version) is None or _BUILD.fullmatch(build) is None:
-        return None
-    return RuntimeInfo(identifier, version, build)
+    return RuntimeInfo(identifier, details["version"], details["build"])
 
 
 def runtime_inventory() -> list[RuntimeInfo]:
     payload = json.loads(sim("list", "runtimes", "-j"))
+    require(isinstance(payload, dict), "invalid runtime inventory")
     rows = payload.get("runtimes")
     require(isinstance(rows, list), "invalid runtime inventory")
+    # simctl creates by identifier alone. Even a malformed duplicate makes that ambiguous.
+    selected = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("isAvailable") is True
+        and row.get("identifier") == RUNTIME_ID
+    ]
+    require(len(selected) <= 1, "ambiguous runtime identifier")
     result: list[RuntimeInfo] = []
     for row in rows:
         if isinstance(row, dict) and row.get("isAvailable") is True:
@@ -112,7 +131,6 @@ def check(runtime: str) -> dict[str, Any]:
         ok=False,
         live_claim=False,
         side_effects=False,
-        runtime=runtime,
         expected_runtime=EXPECTED_RUNTIME,
         consent_required=True,
         architecture=platform.machine(),
@@ -120,6 +138,8 @@ def check(runtime: str) -> dict[str, Any]:
         os_version=platform.mac_ver()[0],
     )
     try:
+        if _VERSION.fullmatch(runtime):
+            report["runtime"] = runtime
         require(runtime == EXPECTED_RUNTIME, "runtime mismatch")
         require(sys.version_info >= (3, 12), "Python 3.12+ required")
         missing = [name for name in ("git", "xcrun", "xcodebuild") if not shutil.which(name)]
@@ -133,11 +153,18 @@ def check(runtime: str) -> dict[str, Any]:
             "bare-metal Apple Silicon required",
         )
         report["revision"] = checkout()
-        report["xcode"] = command("xcodebuild", "-version")
+        xcode = command("xcodebuild", "-version")
         require(
-            bool(re.fullmatch(r"Xcode [0-9.]+\s+Build version [a-zA-Z0-9]+", report["xcode"])),
+            bool(
+                re.fullmatch(
+                    r"Xcode [0-9]{1,3}(?:\.[0-9]{1,3}){0,2}\n"
+                    r"Build version [0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?",
+                    xcode,
+                )
+            ),
             "invalid Xcode version",
         )
+        report["xcode"] = xcode
         base = home()
         while not base.exists():
             base = base.parent

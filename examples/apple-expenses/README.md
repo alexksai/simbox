@@ -75,8 +75,10 @@ readiness and approval, private mode-0600 JSON receipts under
 `$SIMBOX_HOME/apple-expenses-receipts` record the checkout, build and frame
 hashes, synthetic observations, test counts, stage, failure stage and cleanup.
 Stdout is a concise allowlisted summary and excludes device IDs, profiles and
-raw observations. Review the private receipt before sharing. An unavailable host might return only the following stdout fields
-among its diagnostics.
+raw observations. Keep the receipt private. Share only the reviewed stdout summary.
+If an assertion fails, look for the stage and the mismatched field, such as
+`amount` or `pending`. A failed receipt write invalidates the run. An unavailable
+host might return these fields among its diagnostics.
 
 ```json
 {"ok":false,"live_claim":false,"stage":"preflight","error":"missing tools"}

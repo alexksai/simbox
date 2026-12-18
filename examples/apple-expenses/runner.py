@@ -14,80 +14,59 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from preflight import EXPECTED_RUNTIME, Rejected, check, home, require
+from preflight import EXPECTED_RUNTIME, Rejected, check, home, require, runtime_details
 
-SUMMARY_FIELDS = {
+# Scalar diagnostics are generated locally. Never pass through nested tool output.
+SUMMARY_FIELDS = (
     "ok",
     "live_claim",
     "side_effects",
+    "consent_required",
     "stage",
+    "failure_stage",
     "error",
     "target",
     "utc",
     "revision",
     "runtime",
     "expected_runtime",
-    "selected_runtime",
-    "available_runtimes",
     "cleanup",
     "duration_seconds",
-    "xctest",
-    "retention",
-    "failure_stage",
-    "expected",
-    "observed",
-    "pending",
-    "attempts",
-    "missing_tools",
-    "artifacts",
-    "frames",
-    "observations",
-}
-
-_NESTED_FIELDS = {
-    "selected_runtime": {"version", "build"},
-    "available_runtimes": {"version", "build"},
-    "expected": {"variant", "expenses"},
-    "observed": {"variant", "expenses"},
-    "artifacts": set(),
-    "frames": set(),
-    "observations": set(),
-}
+)
 
 
 def summary(report: dict[str, Any]) -> dict[str, Any]:
-    """Return the small allowlisted report safe for stdout."""
-    result: dict[str, Any] = {}
-    for key in SUMMARY_FIELDS:
-        value = report.get(key)
-        if value is not None:
-            allowed = _NESTED_FIELDS.get(key)
-            if allowed is None:
-                result[key] = value
-            elif key in {"selected_runtime"} and isinstance(value, dict):
-                result[key] = {
-                    name: value[name]
-                    for name in allowed
-                    if name in value and isinstance(value[name], str)
-                }
-            elif key == "available_runtimes" and isinstance(value, list):
-                result[key] = [
-                    {
-                        name: item[name]
-                        for name in allowed
-                        if name in item and isinstance(item[name], str)
-                    }
-                    for item in value
-                    if isinstance(item, dict)
-                ]
-            elif key in {"expected", "observed"} and isinstance(value, dict):
-                result[key] = {
-                    name: value[name]
-                    for name in allowed
-                    if name in value and name == "variant" and isinstance(value[name], str)
-                }
-            elif key in {"artifacts", "frames", "observations"} and isinstance(value, dict):
-                result[key] = {}
+    """Return only the public result, keeping detailed evidence in the private receipt."""
+    result = {
+        key: report[key]
+        for key in SUMMARY_FIELDS
+        if type(report.get(key)) in (str, bool, int, float)
+    }
+    if selected := runtime_details(report.get("selected_runtime")):
+        result["selected_runtime"] = selected
+    inventory = report.get("available_runtimes")
+    if isinstance(inventory, list):
+        result["available_runtimes"] = [item for row in inventory if (item := runtime_details(row))]
+    missing = report.get("missing_tools")
+    if isinstance(missing, list):
+        result["missing_tools"] = [
+            tool for tool in ("git", "xcrun", "xcodebuild") if tool in missing
+        ]
+    counts = report.get("xctest")
+    keys = ("totalTestCount", "passedTests", "failedTests", "skippedTests")
+    if isinstance(counts, dict) and all(
+        type(counts.get(k)) is int and counts[k] >= 0 for k in keys
+    ):
+        result["xctest"] = {key: counts[key] for key in keys}
+    retention = report.get("retention")
+    if isinstance(retention, dict):
+        result["retention"] = {
+            variant: retention[variant]
+            for variant in ("stable", "broken", "fixed")
+            if retention.get(variant) in ("preserved", "lost lunch")
+        }
+    if report.get("mismatch") in ("variant", "count", "id", "amount", "pending", "shape"):
+        result["mismatch"] = report["mismatch"]
     return result
 
 
@@ -127,7 +106,16 @@ def main() -> int:
     # Inventory can change between the read-only preflight and creation.  Bind
     # creation to a fresh, matching runtime record immediately beforehand.
     latest = check(args.runtime)
-    if not latest["ok"] or latest.get("selected_runtime") != readiness.get("selected_runtime"):
+    selected = runtime_details(readiness.get("selected_runtime"))
+    if latest.get("revision") != args.revision:
+        report["error"] = "checkout changed or unavailable"
+        return emit(report)
+    if (
+        not latest["ok"]
+        or not selected
+        or selected["version"] != args.runtime
+        or runtime_details(latest.get("selected_runtime")) != selected
+    ):
         report["error"] = "runtime inventory changed"
         return emit(report)
 
@@ -167,7 +155,13 @@ def main() -> int:
         report["duration_seconds"] = round(time.monotonic() - started, 3)
         atomic_write_json(receipt, report, mode=0o600)
     except (OSError, Rejected, SimboxError):
-        report.update(ok=False, live_claim=False, error="private receipt unavailable")
+        report.update(
+            stage="receipt",
+            failure_stage="receipt",
+            ok=False,
+            live_claim=False,
+            error="private receipt unavailable",
+        )
     return emit(report)
 
 

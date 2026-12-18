@@ -23,6 +23,27 @@ SEED = [
 ]
 
 
+def mismatch(value: object, variant: str, rows: list[dict[str, Any]]) -> str | None:
+    """Compare the complete fixture without exposing unexpected values."""
+    if not isinstance(value, dict) or value.keys() != {"variant", "expenses"}:
+        return "shape"
+    if value["variant"] != variant:
+        return "variant"
+    actual = value["expenses"]
+    if not isinstance(actual, list):
+        return "shape"
+    if len(actual) != len(rows):
+        return "count"
+    for row, expected in zip(actual, rows, strict=True):
+        if not isinstance(row, dict) or row.keys() != expected.keys():
+            return "shape"
+        for key, wanted in expected.items():
+            # Python treats False and 0 as equal, but the app must persist a JSON boolean.
+            if type(row[key]) is not type(wanted) or row[key] != wanted:
+                return key
+    return None
+
+
 def digest(app: Path) -> str:
     require((app / app.stem).is_file(), "missing product executable")
     tree = hashlib.sha256()
@@ -208,10 +229,9 @@ class Experiment:
         }
         self.report["observations"][stage] = entry
         for value in (observed, json.loads(raw)):
-            require(
-                json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True),
-                "unexpected app state",
-            )
+            if field := mismatch(value, variant, rows):
+                self.report["mismatch"] = field
+                raise Rejected("unexpected app state")
         entry["observed"] = observed
         if service:
             payload = [{"id": row["id"], "amount": row["amount"]} for row in rows]
