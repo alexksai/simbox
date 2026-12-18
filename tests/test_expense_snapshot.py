@@ -82,3 +82,21 @@ def test_synthetic_retained_and_clean_controls() -> None:
 def test_reject_unusable_evidence(xml: bytes) -> None:
     with pytest.raises(FabricError):
         observe_expenses(xml, package=PACKAGE, variant="old", apk_sha256="a" * 64)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["sibling", "descendant"])
+def test_window_package_ownership(nested: bool) -> None:
+    wrapper = f'<node package="{PACKAGE}" class="android.widget.FrameLayout">'.encode()
+    sibling = f'<node package="{PACKAGE}" class="android.view.View"/>'.encode()
+    if nested:
+        sibling = wrapper + sibling + b"</node>"
+    xml = screen("old", COFFEE + LUNCH).replace(b"<hierarchy>", b"<hierarchy>" + wrapper)
+    xml = xml.replace(b"</hierarchy>", sibling + b"</node></hierarchy>")
+    state = observe_expenses(xml, package=PACKAGE, variant="old", apk_sha256="a" * 64)
+    assert state.history_sha256 == history("old", COFFEE + LUNCH)
+    mixed = xml.replace(
+        f'package="{PACKAGE}" class="android.view.View"'.encode(),
+        b'package="other" class="android.view.View"',
+    )
+    with pytest.raises(FabricError):
+        observe_expenses(mixed, package=PACKAGE, variant="old", apk_sha256="a" * 64)

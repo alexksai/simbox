@@ -32,6 +32,8 @@ def observe_expenses(
     except (ValueError, ET.ParseError) as exc:
         raise FabricError("Malformed expense hierarchy") from exc
 
+    if any(node.get("package") != package for node in root.iter("node")):
+        raise FabricError("Unexpected expense window package")
     titles = [
         node for node in root.iter("node") if node.get("text", "").startswith("Offline Expenses (")
     ]
@@ -41,11 +43,7 @@ def observe_expenses(
     layout = parents[titles[0]]
     ancestor = layout
     while ancestor is not root:
-        if (
-            ancestor.tag != "node"
-            or ancestor.get("package") != package
-            or ancestor.get("visible-to-user", "true") != "true"
-        ):
+        if ancestor.tag != "node" or ancestor.get("visible-to-user", "true") != "true":
             raise FabricError("Unexpected expense window")
         ancestor = parents[ancestor]
     if len(root) != 1 or len(layout) != 4:
@@ -55,7 +53,6 @@ def observe_expenses(
     ):
         if (
             node.tag != "node"
-            or node.get("package") != package
             or node.get("class") != kind
             or node.get("visible-to-user", "true") != "true"
             or (node is not layout and len(node))
