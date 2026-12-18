@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,10 @@ import pytest
         "new",
         "repeat",
         "collision",
+        "wrong-tag",
+        "draft",
+        "stable",
+        "damaged-sums",
         "damaged",
         "bad-checksum",
         "disabled",
@@ -38,11 +43,15 @@ def test_nightly_publish(tmp_path: Path, case: str) -> None:
     ]
     if case == "damaged":
         assets[0]["digest"] = "wrong"
+    if case == "damaged-sums":
+        assets[1]["digest"] = "wrong"
     if case == "bad-checksum":
         wheel.write_bytes(b"changed")
     refs = [
         {"ref": f"refs/tags/{tag}", "object": {"sha": "b" * 40 if case == "collision" else sha}}
     ]
+    if case == "wrong-tag":
+        refs[0]["ref"] = f"refs/tags/{tag}-other"
     for name, body in {
         "git": 'echo "$GITHUB_SHA"',
         "gh": r"""
@@ -89,6 +98,10 @@ sys.exit(not data["prerelease"] or data["draft"] or assets != expected)
 """,
     }.items():
         program = tmp_path / name
+        if name == "jq" and os.environ.get("SIMBOX_TEST_REAL_JQ") == "1":
+            # CI uses the Ubuntu runner's jq to evaluate the actual release filters.
+            program.symlink_to("/usr/bin/jq")
+            continue
         program.write_text('#!/bin/bash\nexec "$TEST_PYTHON" -I "$0.py" "$@"\n')
         program.with_suffix(".py").write_text(
             "import hashlib, json, sys\nfrom pathlib import Path\n" + body
@@ -107,7 +120,9 @@ sys.exit(not data["prerelease"] or data["draft"] or assets != expected)
             "REVIEWED_SHA": "b" * 40 if case == "wrong-sha" else sha,
             "PUBLISH": "false" if case == "disabled" else "true",
             "REFS": "invalid" if case == "offline" else json.dumps([] if case == "new" else refs),
-            "RELEASE": json.dumps({"prerelease": True, "draft": False, "assets": assets}),
+            "RELEASE": json.dumps(
+                {"prerelease": case != "stable", "draft": case == "draft", "assets": assets}
+            ),
         },
         timeout=10,
         check=False,

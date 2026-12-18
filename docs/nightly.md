@@ -51,7 +51,11 @@ and SHA256SUMS. Preserve the previous directory for rollback.
 ## Maintainer dispatch
 
 The Ubuntu publication job uses Bash, Git, GitHub CLI, jq, GNU coreutils
-and diffutils. GitHub requires the workflow on the default branch before manual dispatch.
+and diffutils. To exercise the release filters locally on Ubuntu with
+`/usr/bin/jq`, run `SIMBOX_TEST_REAL_JQ=1 python -m pytest -q tests/test_nightly.py`.
+This uses simulated GitHub responses and never publishes.
+
+GitHub requires the workflow on the default branch before manual dispatch.
 While it exists only on testing, use the local dry run above. Before enabling
 publication, configure the **nightly** environment with required reviewers,
 prevent self-review and allow only the protected testing branch. GitHub can
