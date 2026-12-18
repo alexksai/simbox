@@ -228,3 +228,16 @@ def test_file_sync_failure_leaves_history_unchanged(
     assert store.items == store.load() == [first]
     assert store.add(second)
     assert store_type(tmp_path).items == [first, second]
+
+
+@pytest.mark.parametrize("suffix", ["../escape", "two.parts", "1app", "x" * 33])
+def test_invalid_package_suffix_fails_before_build(tmp_path: Path, suffix: str) -> None:
+    result = subprocess.run(
+        ["bash", str(ROOT / "build.sh")],
+        env={"SIMBOX_HOME": str(tmp_path), "SIMBOX_EXPENSES_SUFFIX": suffix, "LC_ALL": "C"},
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 2
+    assert b"invalid SIMBOX_EXPENSES_SUFFIX" in result.stderr
+    assert not (tmp_path / "offline-expenses").exists()

@@ -11,6 +11,40 @@ for v in old stable broken fixed; do ./build.sh "$v"; done
 
 APKs and the private test keystore are stored below `SIMBOX_HOME/offline-expenses` and are never written to the repository. The keystore is generated once and reused, which makes signatures compatible across variants while keeping credentials out of git.
 
+## Build an isolated upgrade set across workspaces
+
+Each fresh home generates a different signer, even for two builds of `fixed`. On one Linux host, run the following Bash block from the repository root with Android SDK 35, Build Tools 35.0.0 and JDK 17. It copies the fixture into four independent source directories and shares one private build home. You can substitute four trusted checkouts that support the suffix option. Give each run its own home because output filenames depend only on the variant.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  root=$(mktemp -d)
+  trap 'rm -rf -- "$root"' EXIT
+  export SIMBOX_HOME="$root/home"
+  suffix=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+  export SIMBOX_EXPENSES_SUFFIX="p$suffix"
+  tools="${ANDROID_HOME:?}/build-tools/35.0.0"
+  signer=
+  for v in old stable broken fixed; do
+    cp -R examples/offline-expenses "$root/$v"
+    apk=$("$root/$v/build.sh" "$v")
+    cert=$("$tools/apksigner" verify --print-certs "$apk" | grep 'certificate SHA-256 digest:')
+    signer=${signer:-$cert}
+    [[ "$cert" == "$signer" ]]
+    badging=$("$tools/aapt2" dump badging "$apk")
+    grep -F "package: name='org.simbox.offlineexpenses.$SIMBOX_EXPENSES_SUFFIX'" <<<"$badging"
+    grep -F "launchable-activity: name='org.simbox.offlineexpenses.Expenses'" <<<"$badging"
+    unzip -p "$apk" assets/fixture.txt | grep -Fx "variant=$v"
+  done
+  printf '%s\n' "$signer"
+)
+```
+
+The block verifies APKs without installing them and deletes the temporary keys and outputs on exit. To retain APKs, copy only the four APK files before the block exits. Keep the signing directory private. Leave `SIMBOX_EXPENSES_SUFFIX` unset for the original package. A nonempty suffix must start with a lowercase ASCII letter and contain at most 32 lowercase letters, digits or underscores.
+
+## Sync service
+
 Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, and accepts JSON `POST /expenses`. Retrying an identical payload succeeds without adding a duplicate (HTTP 200). Reusing an ID with a different payload returns HTTP 409. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
 
 ```sh
