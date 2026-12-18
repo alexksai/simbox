@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 @pytest.mark.parametrize(
@@ -23,6 +24,7 @@ import pytest
         "damaged",
         "bad-checksum",
         "disabled",
+        "push",
         "wrong-ref",
         "wrong-sha",
         "offline",
@@ -114,7 +116,7 @@ sys.exit(not data["prerelease"] or data["draft"] or assets != expected)
             "TEST_PYTHON": sys.executable,
             "SIMBOX_HOME": str(tmp_path),
             "GITHUB_SHA": sha,
-            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_EVENT_NAME": "push" if case == "push" else "workflow_dispatch",
             "GITHUB_REF": "refs/heads/main" if case == "wrong-ref" else "refs/heads/testing",
             "GITHUB_REPOSITORY": "example/simbox",
             "REVIEWED_SHA": "b" * 40 if case == "wrong-sha" else sha,
@@ -130,7 +132,7 @@ sys.exit(not data["prerelease"] or data["draft"] or assets != expected)
     assert (result.returncode == 0) == (case in {"new", "repeat"})
     calls = tmp_path / "calls"
     log = calls.read_text() if calls.exists() else ""
-    if case == "bad-checksum":
+    if case in {"bad-checksum", "push"}:
         assert not log
     if case == "new":
         assert (
@@ -139,3 +141,49 @@ sys.exit(not data["prerelease"] or data["draft"] or assets != expected)
         )
     else:
         assert "release create" not in log
+
+
+def test_nightly_workflow() -> None:
+    workflow = yaml.safe_load(Path(".github/workflows/nightly.yml").read_text())
+    events = workflow[True]  # PyYAML parses "on" as a boolean.
+    assert set(events) == {"push", "workflow_dispatch"}
+    assert events["push"] == {"branches": ["testing"]}
+    assert events["workflow_dispatch"]["inputs"]["publish"]["default"] is False
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"build", "publish"}
+    build = jobs["build"]
+    assert "permissions" not in build
+    assert "nightly-publish.sh" not in str(build)
+    upload = build["steps"][-1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "nightly-${{ github.sha }}-${{ github.run_attempt }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/nightly/nightly-${{ github.sha }}/"
+    publish = jobs["publish"]
+    assert publish["needs"] == "build"
+    assert publish["if"] == "github.event_name == 'workflow_dispatch' && inputs.publish == true"
+    assert publish["environment"] == "nightly"
+
+    guard = build["steps"][0]
+    assert guard["env"]["REVIEWED_SHA"] == "${{ inputs.reviewed_sha }}"
+    sha = "a" * 40
+    for event, branch, reviewed, allowed in [
+        ("push", "testing", "", True),
+        ("push", "main", "", False),
+        ("workflow_dispatch", "testing", sha, True),
+        ("workflow_dispatch", "testing", "b" * 40, False),
+        ("workflow_dispatch", "testing", "", False),
+        ("workflow_dispatch", "main", sha, False),
+    ]:
+        result = subprocess.run(
+            ["/bin/bash", "-c", guard["run"]],
+            env={
+                "GITHUB_EVENT_NAME": event,
+                "GITHUB_REF": f"refs/heads/{branch}",
+                "GITHUB_SHA": sha,
+                "REVIEWED_SHA": reviewed,
+            },
+            timeout=5,
+            check=False,
+        )
+        assert result.returncode == (0 if allowed else 1), (event, branch, reviewed)

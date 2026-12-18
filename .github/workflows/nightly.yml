@@ -1,5 +1,7 @@
 name: Nightly wheel
 on:
+  push:
+    branches: [testing]
   workflow_dispatch:
     inputs:
       reviewed_sha:
@@ -21,11 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Require reviewed testing revision
+      - name: Require testing branch and verify manual review SHA
         env:
           REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
-          [[ "$GITHUB_REF" == refs/heads/testing && "$GITHUB_SHA" == "$REVIEWED_SHA" ]]
+          [[ "$GITHUB_REF" == refs/heads/testing &&
+             ( "$GITHUB_EVENT_NAME" == push ||
+               ( "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_SHA" == "$REVIEWED_SHA" ) ) ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,7 +47,7 @@ jobs:
 
   publish:
     needs: build
-    if: inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
     concurrency: nightly-${{ github.sha }}
     environment: nightly
     permissions:
