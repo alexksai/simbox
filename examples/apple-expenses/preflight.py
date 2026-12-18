@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,17 @@ DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
 
 class Rejected(Exception):
     """Only static, non-sensitive diagnostics may be returned to the operator."""
+
+
+@dataclass(frozen=True)
+class RuntimeInfo:
+    identifier: str
+    version: str
+    build: str
+
+
+_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+\Z", re.ASCII)
+_BUILD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z", re.ASCII)
 
 
 def require(condition: bool, message: str) -> None:
@@ -52,6 +64,34 @@ def command(*argv: str, timeout: int = 60) -> str:
 
 def sim(*args: str) -> str:
     return command("xcrun", "simctl", *args, timeout=600 if args[0] == "bootstatus" else 60)
+
+
+def _runtime(row: object) -> RuntimeInfo | None:
+    if not isinstance(row, dict):
+        return None
+    identifier = row.get("identifier")
+    version = row.get("version")
+    build = row.get("buildversion")
+    if not all(isinstance(value, str) for value in (identifier, version, build)):
+        return None
+    if not identifier.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):
+        return None
+    if _VERSION.fullmatch(version) is None or _BUILD.fullmatch(build) is None:
+        return None
+    return RuntimeInfo(identifier, version, build)
+
+
+def runtime_inventory() -> list[RuntimeInfo]:
+    payload = json.loads(sim("list", "runtimes", "-j"))
+    rows = payload.get("runtimes")
+    require(isinstance(rows, list), "invalid runtime inventory")
+    result: list[RuntimeInfo] = []
+    for row in rows:
+        if isinstance(row, dict) and row.get("isAvailable") is True:
+            runtime = _runtime(row)
+            if runtime is not None:
+                result.append(runtime)
+    return result
 
 
 def checkout() -> str:
@@ -105,32 +145,17 @@ def check(runtime: str) -> dict[str, Any]:
             min(shutil.disk_usage(p).free for p in (base, Path.home())) >= 15 * 1024**3,
             "15 GiB free space required",
         )
-        runtimes = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
-        available = [
-            {
-                "version": str(r.get("version", "")),
-                "build": str(r.get("build", r.get("buildVersion", ""))),
-            }
-            for r in runtimes
-            if isinstance(r, dict)
-            and r.get("isAvailable") is True
-            and isinstance(r.get("version"), str)
-        ]
-        report["available_runtimes"] = sorted(available, key=lambda r: (r["version"], r["build"]))
+        runtimes = runtime_inventory()
+        available = [{"version": item.version, "build": item.build} for item in runtimes]
+        report["available_runtimes"] = sorted(
+            available, key=lambda item: (item["version"], item["build"])
+        )
         matches = [
-            r
-            for r in runtimes
-            if isinstance(r, dict)
-            and r.get("identifier") == RUNTIME_ID
-            and r.get("version") == runtime
-            and r.get("isAvailable") is True
+            item for item in runtimes if item.identifier == RUNTIME_ID and item.version == runtime
         ]
         require(len(matches) == 1, "matching runtime unavailable or ambiguous")
         selected = matches[0]
-        report["selected_runtime"] = {
-            "version": runtime,
-            "build": str(selected.get("build", selected.get("buildVersion", ""))),
-        }
+        report["selected_runtime"] = {"version": selected.version, "build": selected.build}
         types = json.loads(sim("list", "devicetypes", "-j"))["devicetypes"]
         require(any(t["identifier"] == DEVICE for t in types), "iPhone 18 Pro unavailable")
         report["ok"] = True

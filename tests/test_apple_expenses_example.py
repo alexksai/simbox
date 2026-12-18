@@ -114,7 +114,12 @@ def test_preflight_inventory(modules: SimpleNamespace, monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(p, "checkout", lambda: "ab" * 20)
     monkeypatch.setattr(p, "command", lambda *args: "Xcode 27.2\nBuild version 123A")
-    runtime = {"version": "27.2", "identifier": p.RUNTIME_ID, "isAvailable": True}
+    runtime = {
+        "version": "27.2",
+        "identifier": p.RUNTIME_ID,
+        "isAvailable": True,
+        "buildversion": "27B123",
+    }
     inventory = {"runtimes": [runtime], "devicetypes": [{"identifier": p.DEVICE}]}
     monkeypatch.setattr(p, "sim", lambda *args: json.dumps(inventory))
     assert p.check("27.2")["ok"]

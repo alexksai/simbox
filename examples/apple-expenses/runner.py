@@ -39,6 +39,19 @@ SUMMARY_FIELDS = {
     "pending",
     "attempts",
     "missing_tools",
+    "artifacts",
+    "frames",
+    "observations",
+}
+
+_NESTED_FIELDS = {
+    "selected_runtime": {"version", "build"},
+    "available_runtimes": {"version", "build"},
+    "expected": {"variant", "expenses"},
+    "observed": {"variant", "expenses"},
+    "artifacts": set(),
+    "frames": set(),
+    "observations": set(),
 }
 
 
@@ -48,7 +61,33 @@ def summary(report: dict[str, Any]) -> dict[str, Any]:
     for key in SUMMARY_FIELDS:
         value = report.get(key)
         if value is not None:
-            result[key] = value
+            allowed = _NESTED_FIELDS.get(key)
+            if allowed is None:
+                result[key] = value
+            elif key in {"selected_runtime"} and isinstance(value, dict):
+                result[key] = {
+                    name: value[name]
+                    for name in allowed
+                    if name in value and isinstance(value[name], str)
+                }
+            elif key == "available_runtimes" and isinstance(value, list):
+                result[key] = [
+                    {
+                        name: item[name]
+                        for name in allowed
+                        if name in item and isinstance(item[name], str)
+                    }
+                    for item in value
+                    if isinstance(item, dict)
+                ]
+            elif key in {"expected", "observed"} and isinstance(value, dict):
+                result[key] = {
+                    name: value[name]
+                    for name in allowed
+                    if name in value and name == "variant" and isinstance(value[name], str)
+                }
+            elif key in {"artifacts", "frames", "observations"} and isinstance(value, dict):
+                result[key] = {}
     return result
 
 
@@ -83,6 +122,13 @@ def main() -> int:
         return emit(report)
     if args.revision != report["revision"]:
         report["error"] = "supply the approved full checkout SHA with --revision"
+        return emit(report)
+
+    # Inventory can change between the read-only preflight and creation.  Bind
+    # creation to a fresh, matching runtime record immediately beforehand.
+    latest = check(args.runtime)
+    if not latest["ok"] or latest.get("selected_runtime") != readiness.get("selected_runtime"):
+        report["error"] = "runtime inventory changed"
         return emit(report)
 
     from native import Experiment
