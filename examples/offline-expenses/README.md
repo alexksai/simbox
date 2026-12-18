@@ -89,3 +89,9 @@ each POST. Each JSON row identifies the source build, API and workflow.
 Pass `--builds DIR` with only `DIR/v2/ExpenseClient.java` to see all four
 v1 rows marked untested. A failed or missing build yields exit 1. A digest
 mismatch or infrastructure error yields exit 2.
+
+The APK variants carry explicit release metadata while retaining the same
+package, launcher activity, and signing identity. Old, stable, broken, and
+fixed use version codes 100, 200, 300, and 400, with version names 1.0.0,
+1.1.0, 1.2.0, and 1.3.0. The gaps make a skipped upgrade observable, such as
+installing old and upgrading directly to broken.

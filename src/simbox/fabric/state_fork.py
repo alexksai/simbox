@@ -25,6 +25,7 @@ from simbox.fabric.simstate import (
     MAX_SIMSTATE_UNCOMPRESSED_BYTES,
     MAX_SIMSTATE_WIRE_BYTES,
     SimstateFixture,
+    collect_simstate_files,
     create_simstate,
     extract_simstate,
     load_simstate,
@@ -101,6 +102,10 @@ def _verified_bytes(state_file: Path | str, parent_sha256: str) -> bytes:
     return data
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def checkpoint_simstate(
     paths: SimboxPaths, dest_path: Path | str, *, name: str, parent: Path | str, parent_sha256: str
 ) -> SimstateFixture:
@@ -130,19 +135,43 @@ def checkpoint_simstate(
                 != record
             ):
                 raise FabricError("Fork lineage does not match the verified parent")
-            if (
-                read_bounded_regular_bytes(workspace / "state.json", MAX_SIMSTATE_JSON_BYTES)
-                != (original / "state.json").read_bytes()
-            ):
-                raise FabricError("Fork manifest does not match the verified parent")
+            # Only files/ is editable. Never silently replace edited metadata
+            # (including optional environment and keychain fixtures) from the parent.
+            metadata = {entry.name for entry in original.iterdir() if entry.name != "files"}
+            for entry in workspace.iterdir():
+                if entry.name not in metadata and entry.name not in {"files", "fork.json"}:
+                    raise FabricError("Unexpected fork entry outside files/")
+            for member in metadata:
+                if (
+                    read_bounded_regular_bytes(workspace / member, MAX_SIMSTATE_WIRE_BYTES)
+                    != (original / member).read_bytes()
+                ):
+                    raise FabricError("Fork metadata does not match the verified parent")
             files = workspace / "files"
+            # Check and pack the same bytes. Redaction can otherwise hide a change
+            # to the plist that restore will replace with the parent's defaults.
+            snapshot_files = (
+                collect_simstate_files(files)
+                if fixture.member_hashes or os.path.lexists(files)
+                else {}
+            )
+            if fixture.defaults:
+                prefs = f"files/Library/Preferences/{fixture.bundle_id}.plist".casefold()
+                for member in fixture.member_hashes.keys() | snapshot_files.keys():
+                    if member.casefold() != prefs:
+                        continue
+                    payload = snapshot_files.get(member)
+                    if payload is None or hashlib.sha256(
+                        payload
+                    ).hexdigest() != fixture.member_hashes.get(member):
+                        raise FabricError("Cannot edit preferences overridden by parent defaults")
             staged = Path(tmp) / "child.simstate"
             create_simstate(
                 staged,
                 name=fixture.name,
                 bundle_id=fixture.bundle_id,
                 platform=fixture.platform,
-                files_dir=files if fixture.member_hashes or os.path.lexists(files) else None,
+                files_map=snapshot_files,
                 defaults=fixture.defaults,
                 defaults_encoded=True,
                 permissions=fixture.permissions,
@@ -157,6 +186,16 @@ def checkpoint_simstate(
                 parent_sha256=parent_sha256,
             )
             child = load_simstate(staged)
+            # Packing normally filters unsupported locations and keychain artifacts.
+            # In a writable fork that would discard edits without telling the caller.
+            if files.exists():
+                for directory, dirs, names in files.walk(on_error=_raise_walk_error):
+                    if any((directory / d).is_symlink() for d in dirs):
+                        raise FabricError("Unexpected symlink in fork")
+                    for filename in names:
+                        member = (directory / filename).relative_to(workspace).as_posix()
+                        if member not in child.member_hashes:
+                            raise FabricError(f"Checkpoint would omit unsupported file: {member}")
             staged.chmod(0o400)
             published = try_rename_noreplace(staged, dest)
             if published is None:

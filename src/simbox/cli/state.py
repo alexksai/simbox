@@ -27,6 +27,10 @@ from simbox.paths import SimboxPaths
 if TYPE_CHECKING:
     from simbox.config import SimboxConfig
 
+_CHECKPOINT_WARNING = (
+    "Simbox v0.1.5 rejects checkpoint archives containing parent_sha256 and parent_state_id. "
+    "Keep the original archive for v0.1.5."
+)
 _BACKEND_CHOICES: tuple[str, ...] = ("linux-x86sim", "mac-native")
 _MAX_DEFAULTS_JSON_BYTES = 4 * 1024 * 1024
 
@@ -152,6 +156,7 @@ def register_state_parsers(
 
     checkpoint = state_sub.add_parser(
         "checkpoint",
+        description=_CHECKPOINT_WARNING,
         parents=[child_json],
         allow_abbrev=False,
         help="Save a writable fork as a new .simstate archive without replacing existing files.",
@@ -165,6 +170,7 @@ def register_state_parsers(
 
     diff_p = state_sub.add_parser(
         "diff",
+        aliases=["compare"],
         parents=[child_json],
         allow_abbrev=False,
         help="Compare two verified .simstate fixtures.",
@@ -180,6 +186,7 @@ def register_state_parsers(
 
     cap_p = state_sub.add_parser(
         "capture",
+        aliases=["save"],
         parents=[child_json],
         allow_abbrev=False,
         help="Capture live app state from a simulator/device into a .simstate fixture.",
@@ -346,6 +353,7 @@ def handle_state_command(
                 {
                     "ok": True,
                     "state_id": fixture.state_id,
+                    "warnings": [_CHECKPOINT_WARNING],
                     "parent_state_id": fixture.parent_state_id,
                     "parent_sha256": fixture.parent_sha256,
                     "dest": str(args.dest),
@@ -353,10 +361,11 @@ def handle_state_command(
                 domain="state",
             )
         else:
+            print_output(f"Warning: {_CHECKPOINT_WARNING}")
             print_output(f"Checkpointed {args.name} as {fixture.state_id} -> {args.dest}")
         return 0
 
-    if cmd == "diff":
+    if cmd in ("diff", "compare"):
         left = require_cli_path(args.left_state, "left_state", err_cls=FabricError)
         right = require_cli_path(args.right_state, "right_state", err_cls=FabricError)
         diff = resolve_attr("diff_simstates")(left, right)
@@ -386,7 +395,7 @@ def handle_state_command(
             print_output("; ".join(summary_parts) + ".")
         return 1 if mismatch else 0
 
-    if cmd == "capture":
+    if cmd in ("capture", "save"):
         spec, _ = load_optional_spec(getattr(args, "spec", None))
         remote_client = build_optional_remote_client(args)
         backend_enum = resolve_attr("BackendKind")
