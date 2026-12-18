@@ -49,7 +49,13 @@ class StateFork:
 
 
 def fork_simstate(
-    paths: SimboxPaths, state_file: Path | str, *, name: str, parent_sha256: str
+    paths: SimboxPaths,
+    state_file: Path | str,
+    *,
+    name: str,
+    parent_sha256: str,
+    expected_bundle_id: str | None = None,
+    expected_platform: str | None = None,
 ) -> StateFork:
     """Publish a private writable fixture under SIMBOX_HOME/state-forks/name."""
     validate_safe_segment(name, label="fork name", error_cls=FabricError)
@@ -67,6 +73,10 @@ def fork_simstate(
             snapshot.write_bytes(data)
             child = Path(tmp) / "child"
             fixture = extract_simstate(snapshot, child)
+            if expected_bundle_id is not None and fixture.bundle_id != expected_bundle_id:
+                raise FabricError("Parent .simstate bundle ID mismatch")
+            if expected_platform is not None and fixture.platform != expected_platform:
+                raise FabricError("Parent .simstate platform mismatch")
             result = StateFork(target, fixture.state_id, parent_sha256)
             atomic_write_json(child / "fork.json", result.to_dict(), mode=0o600)
             fsync_dir(child)
