@@ -5,6 +5,12 @@ export LC_ALL=C
 cd -- "$(dirname -- "$0")"
 variant=${1:-fixed}
 case "$variant" in old|stable|broken|fixed) ;; *) echo "variant must be old, stable, broken, or fixed" >&2; exit 2;; esac
+rename=()
+suffix=${SIMBOX_EXPENSES_SUFFIX:-}
+if [[ -n "$suffix" ]]; then
+  [[ "$suffix" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || { echo "invalid SIMBOX_EXPENSES_SUFFIX" >&2; exit 2; }
+  rename=(--rename-manifest-package "org.simbox.offlineexpenses.$suffix")
+fi
 sdk=${ANDROID_HOME:?Set ANDROID_HOME}
 tools="$sdk/build-tools/35.0.0"; jar="$sdk/platforms/android-35/android.jar"
 for tool in javac keytool zip; do command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }; done
@@ -14,7 +20,7 @@ printf '%s\n' "variant=$variant" "pending=coffee,4.50,EUR" "pending=lunch,12.00,
 javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$work" "$work"/classes/org/simbox/offlineexpenses/*.class
 "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
-"$tools/aapt2" link -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
+"$tools/aapt2" link "${rename[@]}" -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
 (cd "$work" && zip -q app.zip classes.dex)
 "$tools/zipalign" -f 4 "$work/app.zip" "$work/aligned.apk"
 ks="$out/signing/test.p12"; passfile="$out/signing/password"
