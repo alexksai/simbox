@@ -114,3 +114,38 @@ verifies the manifest and payload before building any revisions. It expects
 the redacted Linux fixture named `offline` for `org.simbox.expenses` with
 only the original `Documents/pending.json` queue. A mismatch exits 2.
 Compare `search` and `fix` across workers. Elapsed times vary.
+
+## Explore the order of offline saves and migration
+
+From the checkout root on Linux with Python 3.12+, run these service-only checks.
+The first two exit 1. The controls exit 0.
+
+```sh
+export PYTHONPATH=src
+python -m scripts.explore_expenses --candidate broken --seed 1
+python -m scripts.explore_expenses --candidate broken --order save-lunch upgrade
+python -m scripts.explore_expenses --candidate fixed --order save-lunch upgrade
+python -m scripts.explore_expenses --candidate broken --order upgrade save-lunch
+```
+
+Each trial starts with coffee pending in a fresh temporary queue under
+`SIMBOX_HOME` and an empty loopback HTTP service. Seed 1 orders the events
+`save-lunch refresh upgrade`. Refresh reads the server while both saves are
+still local. Removing it preserves the missing lunch at reconnect. The broken
+migration keeps only the first pending row. Saving lunch after migration or
+using the fixed migration preserves both rows.
+
+Deletion probes that omit the upgrade use the stable queue adapter. If a
+probe omits the lunch save, it happens just before reconnect. This keeps
+both purchases mandatory. After sync and again after an idempotent sync retry,
+the same comparator checks the server for exactly one coffee (EUR 4.50) and
+one lunch (EUR 12.00), stopping at the first difference.
+
+`--order` runs the supplied sequence without shuffling, then shrinks any
+failure. Replay the recorded `minimized` list on both revisions. The JSON
+reports discovery, deletion probes, and independent retries of the retained
+order (`--retries` defaults to 5, range 1–100). A null retry passed.
+Rates exclude discovery and probes. Exit 1 means discovery or a retry failed.
+Invalid input or incomplete execution exits 2. Port assignment, scheduling,
+and filesystem and network latency remain uncontrolled. This exercises a
+synthetic migration and real HTTP traffic without an APK or device.
