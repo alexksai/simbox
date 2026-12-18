@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from collections import Counter
 from dataclasses import replace
@@ -11,7 +12,11 @@ from shutil import which
 
 import pytest
 
+from simbox.fabric.artifacts import ArtifactStore
+from simbox.fabric.interop import SimlockLease, list_simlock_leases
 from simbox.fabric.regression import Observation, Probe, bisect_regression
+from simbox.fabric.regression_worker import leased_runner
+from simbox.paths import SimboxPaths
 
 HISTORY = tuple((f"{i:040x}", f"{i:064x}") for i in range(1, 257))
 PINS = {"checkpoint_sha256": "a" * 64, "assertion_sha256": "b" * 64}
@@ -128,7 +133,10 @@ def test_restore_and_reuse_verified_synthetic_builds() -> None:
     assert result.first_fail == history[3][0]
 
 
-@pytest.mark.parametrize("case", ["exact", "missing", "retry", "timeout", "reversal"])
+@pytest.mark.parametrize(
+    "case",
+    ["exact", "missing", "retry", "timeout", "reversal", "tamper", "wrong-id", "manifest", "error"],
+)
 def test_git_fixture_history(tmp_path: Path, case: str) -> None:
     git_bin = which("git", path=os.defpath)
     if git_bin is None:
@@ -150,10 +158,14 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
 
     git("init", "--template=")
     fixture = tmp_path / "increment"
+    store = ArtifactStore(SimboxPaths(tmp_path / "worker"))
+    artifacts: dict[str, str] = {}
     builds: dict[str, str | None] = {}
     for index in range(7):
         broken = index >= 4 or (case == "reversal" and index == 1)
         blob = b"2" if broken else b"1"
+        if index == 4:
+            blob = b"02"
         fixture.write_bytes(blob)
         git("add", "--", fixture.name)
         git(
@@ -166,7 +178,9 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
             "-m",
             str(index),
         )
-        builds[git("rev-parse", "HEAD")] = sha256(blob).hexdigest()
+        revision = git("rev-parse", "HEAD")
+        builds[revision] = sha256(blob).hexdigest()
+        artifacts[revision] = store.put(fixture).artifact_id
 
     revisions = git("rev-list", "--reverse", "HEAD").splitlines()
     assert revisions == list(builds)
@@ -176,10 +190,22 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
     checkpoint, expected = b"41", b"42"
     attempts: Counter[str] = Counter()
 
-    def run(probe: Probe) -> Observation:
+    if case == "wrong-id":
+        artifacts[boundary] = artifacts[revisions[0]]
+    if case == "manifest":
+        (store.manifests_dir / f"{artifacts[boundary]}.json").write_text("{}")
+    grants: set[str] = set()
+
+    def execute(lease: SimlockLease, probe: Probe, blob: bytes, end: float) -> Observation:
+        nonlocal deadline
+        deadline = min(deadline, end)
+        assert lease.resource == "linux-fixture"
+        assert lease.lease_id not in grants
+        grants.add(lease.lease_id)
+        assert [row.lease_id for row in list_simlock_leases(store.paths)] == [lease.lease_id]
         git("checkout", "--detach", probe.revision, "--")
         revision = git("rev-parse", "HEAD")
-        blob = fixture.read_bytes()
+        assert blob == fixture.read_bytes()
         actual = Probe(
             revision,
             sha256(blob).hexdigest(),
@@ -189,26 +215,46 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
         assert actual == probe
         attempts[revision] += 1
         retry = revision == boundary and attempts[revision] == 2
-        # Give the retry an exhausted read budget to exercise a real subprocess timeout.
+        # Give the retry an exhausted worker budget to exercise a real subprocess timeout.
         expired = retry and case == "timeout"
-        try:
-            committed = git("show", "HEAD:increment", timeout=0 if expired else 5)
-        except subprocess.TimeoutExpired:
-            assert expired
-            return Observation(actual, "unavailable")
-        assert committed.encode() == blob
-        counter = int(checkpoint) + int(blob)
+        if revision == boundary and case == "tamper":
+            store.payload_path(artifacts[revision]).write_bytes(b"03")
+        if retry and case == "error":
+            raise OSError("worker unavailable")
+        assert git("show", "HEAD:increment").encode() == blob
+        # A fresh isolated interpreter receives only numeric data, never checkout code.
+        worker = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                "import sys; print(sum(map(int, sys.stdin.buffer.read().split())))",
+            ],
+            input=checkpoint + b" " + blob,
+            env={"LC_ALL": "C"},
+            capture_output=True,
+            check=True,
+            timeout=0 if expired else min(5, deadline - time.monotonic()),
+        )
+        counter = int(worker.stdout)
         if retry and case == "retry":
             counter = int(expected)
         return Observation(actual, "pass" if counter == int(expected) else "fail")
 
     result = bisect_regression(
         tuple(builds.items()),
-        run=run,
+        run=leased_runner(store, "linux-fixture", artifacts, execute),
         checkpoint_sha256=sha256(checkpoint).hexdigest(),
         assertion_sha256=sha256(expected).hexdigest(),
     )
-    assert attempts == {rev: 2 for rev, build in builds.items() if build is not None}
+    assert not list_simlock_leases(store.paths, include_expired=True)
+    expected_attempts = {rev: 2 for rev, build in builds.items() if build is not None}
+    if case in ("wrong-id", "manifest"):
+        del expected_attempts[boundary]
+    if case == "tamper":
+        expected_attempts[boundary] = 1
+    assert attempts == expected_attempts
     if case == "reversal":
         assert result.status == "inconclusive"
         assert result.reason == "failure followed by a pass"
@@ -218,3 +264,39 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
         assert result.status == ("exact" if case == "exact" else "range")
         assert result.first_fail == (boundary if case == "exact" else revisions[5])
         assert result.uncertain == (() if case == "exact" else (boundary,))
+
+
+def test_worker_contention_and_expired_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from simbox.fabric import regression_worker
+    from simbox.fabric.interop import acquire_simlock_lease, release_simlock_lease
+
+    store = ArtifactStore(SimboxPaths(tmp_path / "home"))
+    source = tmp_path / "increment"
+    source.write_bytes(b"1")
+    probe = Probe("a" * 40, sha256(b"1").hexdigest(), "b" * 64, "c" * 64)
+    pins = {probe.revision: store.put(source).artifact_id}
+    now = 10.0
+    monkeypatch.setattr(regression_worker, "time", SimpleNamespace(monotonic=lambda: now))
+    calls = []
+
+    def execute(lease: SimlockLease, inputs: Probe, data: bytes, deadline: float) -> Observation:
+        nonlocal now
+        calls.append(deadline)
+        now = deadline
+        return Observation(inputs, "pass")
+
+    run = leased_runner(store, "busy", pins, execute, timeout_seconds=5)
+    other = acquire_simlock_lease(store.paths, "busy", owner="other", prefer_builtin=True)
+    assert run(probe).outcome == "unavailable"
+    assert not calls
+    assert release_simlock_lease(
+        store.paths, "busy", owner=other.owner, lease_id=other.lease_id, prefer_builtin=True
+    )["released"]
+    assert run(probe).outcome == "unavailable"
+    assert run(probe).outcome == "unavailable"
+    assert calls == [15.0]
+    assert not list_simlock_leases(store.paths, include_expired=True)
