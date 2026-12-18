@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import re
 import sys
 import time
@@ -11,7 +10,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from simbox.core.host import probe_host_vulkan_gpu
+from simbox.core.host import has_usable_kvm, probe_host_vulkan_gpu
 from simbox.core.subproc import c_locale_env, run_process_group_bounded
 from simbox.core.validate import validate_positive_timeout
 from simbox.engine import get_engine_status
@@ -268,35 +267,6 @@ def _validate_guest_simulator_target(guest_simulator: object) -> str:
     return clean_sim
 
 
-def _probe_kvm_available(kvm_device: Path | None = None) -> tuple[bool, str | None]:
-    """Check whether ``/dev/kvm`` exists and is readable/writable by the current user."""
-    target = kvm_device if kvm_device is not None else _DEV_KVM
-    target_str = str(target)
-    try:
-        exists = os.path.exists(target_str)
-    except OSError:
-        return (
-            False,
-            f"Unable to inspect {target_str}; QEMU will fall back to TCG software emulation.",
-        )
-    if not exists:
-        return (
-            False,
-            f"{target_str} is not available; QEMU will fall back to TCG software emulation.",
-        )
-    try:
-        rw_ok = os.access(target_str, os.R_OK | os.W_OK)
-    except OSError:
-        rw_ok = False
-    if not rw_ok:
-        return (
-            False,
-            f"{target_str} exists but lacks read/write access; "
-            "QEMU will fall back to TCG software emulation.",
-        )
-    return True, None
-
-
 class LinuxKvmVmDriver:
     """Built-in SimboxDriver wrapping ``reims-vgpu``, ``VmManager``, QMP standby/wake, and SSH."""
 
@@ -432,7 +402,11 @@ class LinuxKvmVmDriver:
                 probed_at=probed_at,
             )
 
-        kvm_available, kvm_warning = _probe_kvm_available(self._kvm_device)
+        kvm_device = self._kvm_device or _DEV_KVM
+        kvm_available = has_usable_kvm(kvm_device)
+        kvm_warning = (
+            None if kvm_available else f"KVM API unavailable at {kvm_device}. Falling back to TCG."
+        )
         accel_label = "kvm" if kvm_available else "tcg"
 
         try:
