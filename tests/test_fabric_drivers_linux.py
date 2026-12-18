@@ -4802,9 +4802,81 @@ class TestLinuxX86SimDriver:
 class TestLinuxKvmVmDriver:
     @pytest.fixture(autouse=True)
     def qemu_version(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-        probe = MagicMock(return_value=(0, "QEMU emulator version 11.1.90", "", False, False))
+        probe = MagicMock(
+            return_value=(
+                0,
+                "Accelerators supported in QEMU binary:\ntcg\nkvm (secure)\n",
+                "",
+                False,
+                False,
+            )
+        )
         monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm.run_process_group_bounded", probe)
         return probe
+
+    @pytest.mark.parametrize(
+        ("host", "native", "foreign"),
+        [
+            ("x86_64", "macos26-x64", "macos27-arm64"),
+            ("aarch64", "macos27-arm64", "macos26-x64"),
+        ],
+    )
+    def test_guest_accelerator_routing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        qemu_version: MagicMock,
+        host: str,
+        native: str,
+        foreign: str,
+    ) -> None:
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr("platform.machine", lambda: host)
+        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm.has_usable_kvm", lambda _: True)
+        monkeypatch.setattr(
+            "simbox.fabric.drivers.linux_kvm_vm.get_engine_status", lambda _: _make_engine_status()
+        )
+        driver = LinuxKvmVmDriver(paths=_make_paths(tmp_path))
+        manifest = driver.probe_capabilities()
+        router = PolicyRouter()
+
+        def accepts(
+            node: NodeCapabilityManifest, label: str, runtime: str | None, preset: str | None = None
+        ) -> bool:
+            req = RouteRequirements(
+                step=StepKind.BOOT,
+                platform="macos",
+                runtime=runtime,
+                source_preset=preset,
+                required_labels=(label,),
+            )
+            return router.evaluate_node(node, req)[0]
+
+        assert NodeCapabilityManifest.from_dict(manifest.to_dict()) == manifest
+        assert accepts(manifest, "kvm", native)
+        assert not accepts(manifest, "kvm", foreign)
+        assert accepts(manifest, "tcg", foreign)
+        assert not accepts(manifest, "kvm", None)
+        assert not accepts(manifest, "kvm", "26B131")
+        assert accepts(manifest, "kvm", "26B131", "macos27-x64-hybrid") == (host == "x86_64")
+        assert accepts(manifest, "kvm", "26B131", "macos27-arm64") == (host == "aarch64")
+        legacy = manifest.to_dict()
+        del legacy["qemu_accelerators"]
+        assert not accepts(NodeCapabilityManifest.from_dict(legacy), "kvm", native)
+
+        qemu_version.return_value = (
+            0,
+            "Accelerators supported in QEMU binary:\ntcg\n",
+            "",
+            False,
+            False,
+        )
+        tcg = driver.probe_capabilities(labels=("kvm",))
+        assert "kvm" not in tcg.labels
+        assert not accepts(tcg, "kvm", native)
+        assert accepts(tcg, "tcg", native)
+        qemu_version.return_value = (0, "kvm", "", False, False)
+        assert not driver.probe_capabilities().supported_steps
 
     def test_unloadable_qemu_is_not_routable(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qemu_version: MagicMock
@@ -4826,7 +4898,7 @@ class TestLinuxKvmVmDriver:
         assert not blocked.supported_steps and not blocked.supported_runtimes
         assert blocked.status is NodeStatus.DEGRADED
         assert all(
-            call.args[0][-1] == "--version" and call.kwargs["env"]["LC_ALL"] == "C"
+            call.args[0][-2:] == ["-accel", "help"] and call.kwargs["env"]["LC_ALL"] == "C"
             for call in qemu_version.call_args_list
         )
 
