@@ -913,8 +913,9 @@ def _raise_collect_walk_error(err: OSError) -> None:
     raise FabricError(f"Failed to traverse state directory {target}: {err}") from err
 
 
-def _collect_files_from_dir(files_dir: Path) -> dict[str, bytes]:
-    """Read regular files from ``files_dir`` under allowed subdirs with symlink/cap guards."""
+def collect_simstate_files(files_dir: Path | str) -> dict[str, bytes]:
+    """Collect a bounded snapshot of allowed app files before preference redaction."""
+    files_dir = validate_driver_path(files_dir, "files_dir")
     if os.path.lexists(files_dir) and files_dir.is_symlink():
         raise FabricError(f"Refusing to pack symlink directory: {files_dir}")
     if not files_dir.is_dir():
@@ -1045,8 +1046,7 @@ def create_simstate(
 
     embedded: dict[str, bytes] = {}
     if files_dir is not None:
-        clean_dir = validate_driver_path(files_dir, "files_dir")
-        embedded.update(_collect_files_from_dir(clean_dir))
+        embedded.update(collect_simstate_files(files_dir))
 
     if files_map is not None:
         if not isinstance(files_map, Mapping):
@@ -2212,6 +2212,7 @@ __all__ = [
     "SyntheticKeychainDriver",
     "SyntheticKeychainItem",
     "capture_device_state",
+    "collect_simstate_files",
     "create_simstate",
     "diff_simstates",
     "extract_simstate",
