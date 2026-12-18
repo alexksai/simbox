@@ -1,5 +1,8 @@
 """Isolated unit tests for SimboxDriver protocol, DriverRegistry, and Linux built-in drivers."""
 
+# Synthetic executable source is intentionally kept readable as a shell-facing fixture.
+# ruff: noqa: E501
+
 from __future__ import annotations
 
 import contextlib
@@ -11,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -393,6 +397,80 @@ class TestDriverRegistry:
 
 
 class TestLinuxX86SimDriver:
+    def test_real_subprocess_lifecycle_with_synthetic_x86sim(self, tmp_path: Path) -> None:
+        """Exercise the driver through a disposable executable, without mocking client calls."""
+        state = tmp_path / "fixture-state.json"
+        fixture = tmp_path / "x86sim-fixture"
+        fixture.write_text(
+            textwrap.dedent(
+                f"""\
+                #!/usr/bin/env python3
+                import json, pathlib, sys
+                p = pathlib.Path({str(state)!r})
+                device_path = p.parent / "device"
+                d = json.loads(p.read_text()) if p.exists() else {{"devices": {{}}}}
+                a = sys.argv[1:]
+                name = next((x for x in a if x == "fixture-phone"), "fixture-phone")
+                if a[:3] == ["device", "list", "--json"]:
+                    phones = [{{"id": x["uuid"], "name": n, "uuid": x["uuid"], "model": "iPhone 18 Pro",  # noqa: E501
+                        "os": "iOS 27.2", "state": x["state"], "home": x["state"] == "running",
+                        "path": str(p.parent / "device"), "installed": True}}
+                        for n, x in d["devices"].items()]
+                    print(json.dumps({{"schema": 1, "phones": phones}}))
+                elif a[:2] == ["device", "create"]:
+                    dev = d["devices"].setdefault(name, {{"state": "stopped", "uuid": "11111111-aaaa-4bbb-8ccc-111111111111"}})  # noqa: E501
+                    device_path.mkdir(exist_ok=True); (device_path / "sim.env").write_text("SIMULATOR_UDID=" + dev["uuid"] + "\\n")  # noqa: E501
+                    dev["state"] = "stopped"; p.write_text(json.dumps(d)); print(device_path)
+                elif a and a[0] == "start":
+                    dev = d["devices"][name]
+                    dev["state"] = "running"; p.write_text(json.dumps(d)); print("started")
+                elif len(a) >= 3 and a[:3] == ["--phone", name, "wait"]:
+                    print("home")
+                elif a and a[0] == "stop":
+                    dev = d["devices"][name]
+                    dev["state"] = "stopped"; p.write_text(json.dumps(d)); print("stopped")
+                elif len(a) >= 3 and a[:3] == ["--phone", name, "install"]:
+                    dev = d["devices"][name]
+                    dev["installed_app"] = a[3]; p.write_text(json.dumps(d)); print("installed")
+                elif len(a) >= 3 and a[:3] == ["--phone", name, "launch"]:
+                    dev = d["devices"][name]
+                    dev["launched"] = a[3]; p.write_text(json.dumps(d)); print("launched")
+                else:
+                    print("ok")
+                """,
+            ),
+            encoding="utf-8",
+        )
+        fixture.chmod(0o755)
+        app = tmp_path / "Probe.app"
+        app.mkdir()
+        paths = _make_paths(tmp_path)
+        driver = LinuxX86SimDriver(paths=paths, binary_path=fixture)
+        spec = DeviceSpec(
+            name="fixture-phone",
+            platform="ios",
+            preset="iphone18",
+            backend=BackendKind.LINUX_X86SIM,
+        )
+        ensured = driver.ensure_device(spec)
+        assert ensured.ok and ensured.data["created"] is True
+        booted = driver.boot_device("fixture-phone", preset="iphone18")
+        assert booted.ok and booted.data["lifecycle_transition"] == "started"
+        installed = driver.install_app("fixture-phone", app)
+        launched = driver.launch_app("fixture-phone", "com.example.probe")
+        assert installed.ok and launched.ok
+        recorded = json.loads(state.read_text())["devices"]["fixture-phone"].get("installed_app")
+        assert recorded == str(app)
+        stopped = driver.stop_device("fixture-phone")
+        assert stopped.ok
+        restarted = driver.boot_device("fixture-phone", preset="iphone18")
+        assert restarted.ok and restarted.data["prior_state"] == "stopped"
+        driver.stop_device("fixture-phone")
+        assert (
+            json.loads(state.read_text())["devices"]["fixture-phone"]["launched"]
+            == "com.example.probe"
+        )
+
     def test_probe_unsupported_os_skips_linux_commands(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
