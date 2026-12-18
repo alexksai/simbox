@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import runpy
 import stat
 import subprocess
@@ -32,11 +33,17 @@ def test_fixture_versions_are_spaced_and_ordered() -> None:
 
 
 def test_built_apks_expose_metadata_and_allow_skipping_stable(tmp_path: Path) -> None:
-    sdk = Path(__import__("os").environ.get("ANDROID_HOME", ""))
+    sdk = Path(os.environ.get("ANDROID_HOME", ""))
     aapt2 = sdk / "build-tools" / "35.0.0" / "aapt2"
     if not aapt2.is_file():
         pytest.skip("Android SDK 35 is required for APK metadata verification")
-    env = {**__import__("os").environ, "ANDROID_HOME": str(sdk), "SIMBOX_HOME": str(tmp_path)}
+    env = {
+        **os.environ,
+        "ANDROID_HOME": str(sdk),
+        "SIMBOX_HOME": str(tmp_path),
+        "SIMBOX_EXPENSES_SUFFIX": "",
+        "LC_ALL": "C",
+    }
     for variant in ("old", "stable", "broken", "fixed"):
         subprocess.run(
             ["bash", str(ROOT / "build.sh"), variant],
@@ -51,14 +58,13 @@ def test_built_apks_expose_metadata_and_allow_skipping_stable(tmp_path: Path) ->
         apk = tmp_path / "offline-expenses" / f"OfflineExpenses-{variant}.apk"
         dump = subprocess.run(
             [str(aapt2), "dump", "badging", str(apk)],
+            env=env,
             check=True,
             capture_output=True,
             text=True,
             timeout=10,
         ).stdout
         line = next(row for row in dump.splitlines() if row.startswith("package:"))
-        import re
-
         match = re.search(r"name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", line)
         assert match is not None
         assert match.group(1) == "org.simbox.offlineexpenses"
