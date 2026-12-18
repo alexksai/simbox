@@ -5,17 +5,21 @@ from __future__ import annotations
 import logging
 import math
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
-from simbox.core.fs import read_bounded_regular_bytes
+from simbox.core.fs import atomic_write_bytes, read_bounded_regular_bytes
 from simbox.errors import FabricError
 from simbox.fabric.artifacts import ArtifactStore
 from simbox.fabric.interop import SimlockLease, acquire_simlock_lease, release_simlock_lease
 from simbox.fabric.mesh_protocol import validate_mesh_timeout
 from simbox.fabric.regression import Observation, Probe
+from simbox.fabric.simstate import SimstateFixture, extract_simstate
 
 _MAX_BUILD_BYTES = 1024 * 1024
 
@@ -100,3 +104,55 @@ def leased_runner(
         return observed
 
     return run
+
+
+@dataclass(frozen=True)
+class RestoredAttempt:
+    lease: SimlockLease
+    inputs: Probe
+    build: bytes
+    assertion: bytes
+    state_dir: Path
+    fixture: SimstateFixture
+    deadline: float
+
+
+def restored_runner(
+    store: ArtifactStore,
+    worker: str,
+    artifacts: Mapping[str, str],
+    execute: Callable[[RestoredAttempt], Observation],
+    *,
+    checkpoint: Path,
+    assertion: bytes,
+    timeout_seconds: float = 30,
+) -> Callable[[Probe], Observation]:
+    """Run trusted synchronous probes against disposable synthetic state.
+
+    Pin the raw .simstate archive (up to 16 MiB) and assertion bytes independently
+    in bisect_regression. The callback owns revision attestation and must finish
+    all work within the leased_runner deadline. State expires on return.
+    """
+
+    def restore(lease: SimlockLease, probe: Probe, build: bytes, deadline: float) -> Observation:
+        archive = read_bounded_regular_bytes(checkpoint, 16 * 1024 * 1024)
+        actual = replace(
+            probe,
+            checkpoint_sha256=sha256(archive).hexdigest(),
+            assertion_sha256=sha256(assertion).hexdigest(),
+        )
+        if actual != probe or time.monotonic() >= deadline:
+            return Observation(actual, "unavailable")
+        # Extract the bytes we hashed even if the source path is replaced.
+        with tempfile.TemporaryDirectory(dir=store.paths.home, prefix=".regression-") as tmp:
+            source = Path(tmp) / "checkpoint.simstate"
+            atomic_write_bytes(source, archive, mode=0o600)
+            state = Path(tmp) / "state"
+            fixture = extract_simstate(source, state)
+            if time.monotonic() >= deadline:
+                return Observation(actual, "unavailable")
+            return execute(
+                RestoredAttempt(lease, actual, build, assertion, state, fixture, deadline)
+            )
+
+    return leased_runner(store, worker, artifacts, restore, timeout_seconds=timeout_seconds)
