@@ -61,3 +61,31 @@ adb reverse tcp:8765 tcp:<actual-port>
 Use a unique `--instance` for each run. When `--data-dir` is omitted, state is rooted under `$SIMBOX_HOME/offline-expenses` and each default invocation receives a private run directory. Stop the one service after the run and remove its instance directory during teardown.
 
 Only a missing `expenses.json` starts a new history. If the file is unreadable or invalid, the service refuses to start. If it changes unexpectedly during a run, updates are rejected. Stop the service, restore a valid copy or correct its permissions, then restart with the same instance. Never share one instance between writers.
+
+## Replay retained sync clients on Linux
+
+From the repository root, use Python 3.12+ and JDK 17. No Android SDK is
+needed for replay. These are source builds of the sync method. They do not
+exercise an installed app, Android storage, UI or networking policy.
+
+```sh
+python examples/offline-expenses/replay.py --candidate broken  # exits 1
+python examples/offline-expenses/replay.py --candidate fixed   # exits 0
+```
+
+Version v1 extracts the POST method from Expenses.java at 8d0c714, making
+it static and passing the loopback port as an argument. Version v2 adds
+HTTP 204 support and is compiled into every APK variant by build.sh.
+These versions are independent of the APK seed variants. The runner checks
+each source against its pinned SHA-256 and compiles those bytes once in a
+private temporary directory under SIMBOX_HOME.
+
+Each build creates coffee and retries the same ID against fresh instances
+of the fixture service. The stable and fixed handlers return 201 then 200.
+The broken proposal returns 201 then 204. Only v1 rejects that retry.
+Replay checks the actual response codes and one persisted coffee after
+each POST. Each JSON row identifies the source build, API and workflow.
+
+Pass `--builds DIR` with only `DIR/v2/ExpenseClient.java` to see all four
+v1 rows marked untested. A failed or missing build yields exit 1. A digest
+mismatch or infrastructure error yields exit 2.
