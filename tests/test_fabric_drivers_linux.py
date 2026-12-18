@@ -4853,13 +4853,11 @@ class TestLinuxKvmVmDriver:
     def test_probe_kvm_ready(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake_meminfo = tmp_path / "meminfo"
         fake_meminfo.write_text("MemTotal:       33554432 kB\n", encoding="utf-8")
-        fake_kvm = tmp_path / "dev-kvm"
-        fake_kvm.write_text("", encoding="utf-8")
 
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr("platform.machine", lambda: "x86_64")
         monkeypatch.setattr("simbox.fabric.protocol._PROC_MEMINFO", fake_meminfo)
-        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm._DEV_KVM", fake_kvm)
+        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm.has_usable_kvm", lambda _: True)
         monkeypatch.setattr(
             "simbox.fabric.drivers.linux_kvm_vm.probe_host_vulkan_gpu",
             lambda: HostVulkanGpuProbe(
@@ -4910,14 +4908,18 @@ class TestLinuxKvmVmDriver:
         assert "datacenter" in manifest.labels
         assert manifest.warnings == ()
 
+    @pytest.mark.parametrize("device", ["missing", "regular", "null"])
     def test_probe_tcg_degraded_without_kvm(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: str
     ) -> None:
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr("platform.machine", lambda: "x86_64")
         monkeypatch.setattr("simbox.fabric.protocol._PROC_MEMINFO", tmp_path / "missing")
         monkeypatch.setattr(os, "sysconf", lambda _name: -1)
-        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm._DEV_KVM", tmp_path / "missing-kvm")
+        target = Path(os.devnull) if device == "null" else tmp_path / "kvm"
+        if device == "regular":
+            target.touch()
+        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm._DEV_KVM", target)
         monkeypatch.setattr(
             "simbox.fabric.drivers.linux_kvm_vm.get_engine_status",
             lambda _paths: _make_engine_status(installed=True, with_qemu=True),
@@ -4941,6 +4943,7 @@ class TestLinuxKvmVmDriver:
         assert manifest.kvm_available is False
         assert manifest.gpu_available is False
         assert manifest.gpu_name == "llvmpipe (LLVM 19.1.7, 256 bits)"
+        assert StepKind.BOOT in manifest.supported_steps
         assert "tcg" in manifest.labels
         assert "kvm" not in manifest.labels
         assert "cpu-only" in manifest.labels
@@ -4948,16 +4951,24 @@ class TestLinuxKvmVmDriver:
         assert any("TCG" in w for w in manifest.warnings)
         assert any("software Vulkan" in w for w in manifest.warnings)
 
+        router = PolicyRouter()
+        decision = router.select_node(
+            [manifest], RouteRequirements(step=StepKind.BOOT, runtime="macos26-x64")
+        )
+        assert decision.selected_node == manifest
+        with pytest.raises(FabricError):
+            router.select_node(
+                [manifest], RouteRequirements(step=StepKind.BOOT, required_labels=("kvm",))
+            )
+
     def test_probe_missing_engine_offline(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        fake_kvm = tmp_path / "dev-kvm"
-        fake_kvm.write_text("", encoding="utf-8")
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr("platform.machine", lambda: "x86_64")
         monkeypatch.setattr("simbox.fabric.protocol._PROC_MEMINFO", tmp_path / "missing")
         monkeypatch.setattr(os, "sysconf", lambda _name: -1)
-        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm._DEV_KVM", fake_kvm)
+        monkeypatch.setattr("simbox.fabric.drivers.linux_kvm_vm.has_usable_kvm", lambda _: True)
         monkeypatch.setattr(
             "simbox.fabric.drivers.linux_kvm_vm.get_engine_status",
             lambda _paths: _make_engine_status(installed=False, with_qemu=False),
