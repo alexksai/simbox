@@ -368,7 +368,7 @@ Run a visual, foldable, Liquid-Glass, and accessibility matrix sweep.
 
 ### simbox state
 
-Pack, verify, extract, fork, diff, capture, and restore portable .simstate fixtures.
+Pack, verify, extract, fork, checkpoint, diff, capture, and restore portable .simstate fixtures.
 
 #### `simbox state pack`
 
@@ -412,6 +412,15 @@ Create a private writable workspace from a verified local .simstate fixture.
 - `state_file`: Path to .simstate archive.
 - `--name` `NAME` (required): New workspace name under SIMBOX_HOME/state-forks.
 - `--parent-sha256` `PARENT_SHA256` (required): Expected lowercase SHA-256 of the archive bytes.
+
+#### `simbox state checkpoint`
+
+Save a writable fork as a new .simstate archive without replacing existing files.
+
+- `name`: Workspace name under SIMBOX_HOME/state-forks.
+- `dest`: New .simstate archive path outside state-forks.
+- `--parent` `PARENT` (required): Original parent .simstate archive.
+- `--parent-sha256` `PARENT_SHA256` (required): Trusted SHA-256 of the parent archive.
 
 #### `simbox state diff`
 

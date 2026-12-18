@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import tempfile
 from dataclasses import dataclass
@@ -19,9 +21,13 @@ from simbox.core.validate import validate_safe_segment
 from simbox.errors import FabricError
 from simbox.fabric.protocol import validate_driver_path
 from simbox.fabric.simstate import (
+    MAX_SIMSTATE_JSON_BYTES,
     MAX_SIMSTATE_UNCOMPRESSED_BYTES,
     MAX_SIMSTATE_WIRE_BYTES,
+    SimstateFixture,
+    create_simstate,
     extract_simstate,
+    load_simstate,
 )
 from simbox.paths import SimboxPaths
 
@@ -47,15 +53,10 @@ def fork_simstate(
 ) -> StateFork:
     """Publish a private writable fixture under SIMBOX_HOME/state-forks/name."""
     validate_safe_segment(name, label="fork name", error_cls=FabricError)
-    if not isinstance(parent_sha256, str) or not re.fullmatch("[0-9a-f]{64}", parent_sha256):
-        raise FabricError("parent_sha256 must be a lowercase SHA-256 digest")
-    source = validate_driver_path(state_file, "state_file")
     root = paths.home / "state-forks"
     target = root / name
     try:
-        data = read_bounded_regular_bytes(source, MAX_SIMSTATE_WIRE_BYTES)
-        if hashlib.sha256(data).hexdigest() != parent_sha256:
-            raise FabricError("Parent .simstate SHA-256 mismatch")
+        data = _verified_bytes(state_file, parent_sha256)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.is_symlink():
             raise FabricError("Refusing symlinked state-forks directory")
@@ -78,3 +79,81 @@ def fork_simstate(
             return result
     except OSError as exc:
         raise FabricError(f"Cannot fork .simstate into {target}: {exc}") from exc
+
+
+def _verified_bytes(state_file: Path | str, parent_sha256: str) -> bytes:
+    if not isinstance(parent_sha256, str) or not re.fullmatch("[0-9a-f]{64}", parent_sha256):
+        raise FabricError("parent_sha256 must be a lowercase SHA-256 digest")
+    source = validate_driver_path(state_file, "state_file")
+    data = read_bounded_regular_bytes(source, MAX_SIMSTATE_WIRE_BYTES)
+    if hashlib.sha256(data).hexdigest() != parent_sha256:
+        raise FabricError("Parent .simstate SHA-256 mismatch")
+    return data
+
+
+def checkpoint_simstate(
+    paths: SimboxPaths, dest_path: Path | str, *, name: str, parent: Path | str, parent_sha256: str
+) -> SimstateFixture:
+    """Repack only the fork's app files, taking metadata from the pinned archive."""
+    validate_safe_segment(name, label="fork name", error_cls=FabricError)
+    root = paths.home / "state-forks"
+    workspace = root / name
+    dest = validate_driver_path(dest_path, "dest_path")
+    try:
+        if root.is_symlink() or workspace.is_symlink() or not workspace.is_dir():
+            raise FabricError("Expected a private state fork directory")
+        if dest.parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+            raise FabricError("Checkpoint destination must be outside state-forks")
+        data = _verified_bytes(parent, parent_sha256)
+        ensure_free_disk_space(
+            dest.parent, len(data) + MAX_SIMSTATE_UNCOMPRESSED_BYTES + MAX_SIMSTATE_WIRE_BYTES
+        )
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".checkpoint-") as tmp:
+            snapshot = Path(tmp) / "parent.simstate"
+            snapshot.write_bytes(data)
+            original = Path(tmp) / "original"
+            fixture = extract_simstate(snapshot, original)
+            expected = StateFork(workspace, fixture.state_id, parent_sha256)
+            record = (json.dumps(expected.to_dict(), indent=2, sort_keys=True) + "\n").encode()
+            if (
+                read_bounded_regular_bytes(workspace / "fork.json", MAX_SIMSTATE_JSON_BYTES)
+                != record
+            ):
+                raise FabricError("Fork lineage does not match the verified parent")
+            if (
+                read_bounded_regular_bytes(workspace / "state.json", MAX_SIMSTATE_JSON_BYTES)
+                != (original / "state.json").read_bytes()
+            ):
+                raise FabricError("Fork manifest does not match the verified parent")
+            files = workspace / "files"
+            staged = Path(tmp) / "child.simstate"
+            create_simstate(
+                staged,
+                name=fixture.name,
+                bundle_id=fixture.bundle_id,
+                platform=fixture.platform,
+                files_dir=files if fixture.member_hashes or os.path.lexists(files) else None,
+                defaults=fixture.defaults,
+                defaults_encoded=True,
+                permissions=fixture.permissions,
+                synthetic_keychain=fixture.synthetic_keychain,
+                environment=fixture.environment,
+                keychain_stubs=fixture.keychain_stubs,
+                notes=fixture.notes,
+                redact=fixture.redacted,
+                source_backend=fixture.source_backend,
+                source_device=fixture.source_device,
+                parent_state_id=fixture.state_id,
+                parent_sha256=parent_sha256,
+            )
+            child = load_simstate(staged)
+            staged.chmod(0o400)
+            published = try_rename_noreplace(staged, dest)
+            if published is None:
+                raise FabricError("Filesystem lacks atomic no-replace rename for checkpoints")
+            if not published:
+                raise FabricError(f"Checkpoint already exists: {dest}")
+            fsync_dir(dest.parent)
+            return child
+    except (OSError, RuntimeError) as exc:
+        raise FabricError(f"Cannot checkpoint fork {name}: {exc}") from exc
