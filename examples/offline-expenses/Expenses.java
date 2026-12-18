@@ -10,8 +10,6 @@ import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -116,7 +114,7 @@ public final class Expenses extends Activity {
             int sent = 0;
             for (String row : new ArrayList<>(rows)) {
                 String[] parts = row.split("\\|", -1);
-                if (parts.length != 4 || !post(parts)) break;
+                if (parts.length != 4 || !ExpenseClient.post(8765, parts)) break;
                 sent++;
             }
             final int count = sent;
@@ -127,24 +125,5 @@ public final class Expenses extends Activity {
                 else status.setText("Synced " + count + " expense(s), history retained");
             });
         });
-    }
-
-    private boolean post(String[] parts) {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) new URL("http://127.0.0.1:8765/expenses").openConnection();
-            connection.setConnectTimeout(1500); connection.setReadTimeout(1500); connection.setRequestMethod("POST"); connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json");
-            String body = "{\"id\":\"" + parts[0] + "\",\"description\":\"" + parts[1] + "\",\"amount\":" + parts[2] + ",\"currency\":\"" + parts[3] + "\"}";
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(bytes.length);
-            try (java.io.OutputStream out = connection.getOutputStream()) { out.write(bytes); }
-            int code = connection.getResponseCode();
-            return code == 200 || code == 201;
-        } catch (Exception ignored) {
-            return false;
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
     }
 }

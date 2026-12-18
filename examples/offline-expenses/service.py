@@ -142,6 +142,7 @@ class Store:
 
 
 class Handler(BaseHTTPRequestHandler):
+    retry_status = 200
     store: Store
 
     def log_message(self, *_: object) -> None:
@@ -175,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, RecursionError, OSError):
             self.send_error(400)
             return
-        self.send_response(201 if created else 200)
+        self.send_response(201 if created else self.retry_status)
         self.end_headers()
 
 

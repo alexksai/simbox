@@ -32,3 +32,5 @@ incomplete run, including a substituted fixture. Only a complete pass exits 0.
 
 This is synthetic service-only evidence. No mobile binary, device, production
 API or saved user history participates in the check.
+
+For executable Android sync logic, see [Linux replay](../offline-expenses/README.md#replay-retained-sync-clients-on-linux).
