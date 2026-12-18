@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import plistlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -137,6 +138,37 @@ def test_checkpoint_rejects_ignored_edits(tmp_path: Path, entry: str) -> None:
     with pytest.raises(FabricError):
         checkpoint_simstate(paths, dest, name="child", parent=parent, parent_sha256=digest)
     assert not dest.exists() and edited.read_bytes() == b"edited"
+
+
+@pytest.mark.parametrize("filename", ["com.example.demo.plist", "COM.example.Demo.PLIST"])
+def test_checkpoint_rejects_edits_hidden_by_redaction(tmp_path: Path, filename: str) -> None:
+    paths = SimboxPaths(home=tmp_path)
+    parent = tmp_path / "parent"
+    member = f"Library/Preferences/{filename}"
+    create_simstate(
+        parent,
+        name="seed",
+        bundle_id="com.example.demo",
+        defaults={"count": 2},
+        files_map={member: plistlib.dumps({"auth_token": "synthetic-seed"})},
+    )
+    digest = hashlib.sha256(parent.read_bytes()).hexdigest()
+    workspace = fork_simstate(paths, parent, name="child", parent_sha256=digest).workspace
+    prefs = workspace / "files" / member
+    assert plistlib.loads(prefs.read_bytes()) == {"auth_token": "[REDACTED]"}
+    unedited = tmp_path / "unedited"
+    checkpoint_simstate(paths, unedited, name="child", parent=parent, parent_sha256=digest)
+    assert diff_simstates(parent, unedited).identical
+
+    edit = plistlib.dumps({"auth_token": "synthetic-edit"})
+    prefs.write_bytes(edit)
+    dest = tmp_path / "out"
+    with pytest.raises(FabricError, match="overridden by parent defaults") as error:
+        checkpoint_simstate(paths, dest, name="child", parent=parent, parent_sha256=digest)
+    assert "synthetic-edit" not in str(error.value)
+    assert not dest.exists() and not list(tmp_path.glob(".checkpoint-*"))
+    assert prefs.read_bytes() == edit
+    assert hashlib.sha256(parent.read_bytes()).hexdigest() == digest
 
 
 def test_checkpoint_interruption_and_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
