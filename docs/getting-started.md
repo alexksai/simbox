@@ -70,8 +70,29 @@ app files under the usual pack directories come from the workspace. Defaults,
 permissions, synthetic fixtures and the redaction setting come from the parent.
 An unredacted parent produces an unredacted checkpoint. The new archive has
 its own ID and records the immediate parent's ID and SHA-256. It is published
-read-only and never replaces an existing path. Use a checkpoint-aware Simbox
-version to read these archives because older readers reject the lineage fields.
+read-only and never replaces an existing path. Keep the original archive for rollback.
+**Simbox v0.1.5 rejects child archives** because it does not recognize
+`parent_sha256` and `parent_state_id`. The newer reader accepts v0.1.5 archives.
+
+Edit only supported app files under `files/`. Checkpoint rejects changes to
+metadata, files the packer would omit, and changes to an app preferences plist
+when restore would regenerate it from parent defaults.
+
+On a ready state-capable node, `state save` is an alias for `state capture`.
+Use a fresh output path for each capture. After rebuilding the target, restore
+the checkpoint and capture again to check the result.
+
+```bash
+simbox state restore changed.simstate "$device"
+simbox state save "$device" com.example.demo restored.simstate
+simbox state compare changed.simstate restored.simstate --require-identical
+```
+
+`compare` is an alias for `diff`. With `--require-identical --json`, a mismatch
+returns exit 1 and `StateMismatch`. Check the error type since invalid archives
+also return exit 1. Linux x86sim cannot observe or apply TCC permissions.
+Use `--strict-permissions` on restore to reject unsupported declarations before
+writing files on Linux. Declaring a permission on capture records intent only.
 
 ## Optional Linux simulator setup
 

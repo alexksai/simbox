@@ -430,9 +430,36 @@ Compare two verified .simstate fixtures.
 - `right_state`: Candidate .simstate archive.
 - `--require-identical`: Exit 1 if fixture contents differ. Ignore names, state IDs and timestamps.
 
+#### `simbox state compare`
+
+
+
+- `left_state`: Baseline .simstate archive.
+- `right_state`: Candidate .simstate archive.
+- `--require-identical`: Exit 1 if fixture contents differ. Ignore names, state IDs and timestamps.
+
 #### `simbox state capture`
 
 Capture live app state from a simulator/device into a .simstate fixture.
+
+- `device`: Target simulator/device name.
+- `bundle_id`: Target app bundle identifier.
+- `dest`: Output .simstate archive path.
+- `--name` `NAME`: Optional fixture name slug.
+- `--platform` `PLATFORM`: Target platform (default: ios).
+- `--permission` `SERVICE=ACTION`: Additional TCC permission metadata to record (repeatable).
+- `--notes` `NOTES`: Optional fixture notes.
+- `--no-redact`: Disable automatic secret redaction on captured defaults/notes.
+- `--spec` `PATH`: Path to simbox.toml.
+- `--target-node` `TARGET_NODE`: Pin execution to a specific node_id.
+- `--backend`: Prefer a backend with app state capture and restore (repeatable). One of: `linux-x86sim`, `mac-native`.
+- `--timeout` `TIMEOUT`: Operation timeout in seconds (default: 120.0).
+- `--console` `URL`: Optional remote mesh console URL (or set $SIMBOX_CONSOLE_URL).
+- `--token-env` `VAR`: Env var holding console bearer token (default: SIMBOX_AUTH_TOKEN; '-' for stdin).
+
+#### `simbox state save`
+
+
 
 - `device`: Target simulator/device name.
 - `bundle_id`: Target app bundle identifier.
