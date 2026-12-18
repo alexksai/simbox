@@ -28,9 +28,12 @@ and hosts you are authorized to use. The standard Apple terms restrict use on no
    checkout using uv. Set up a [self-hosted console](../../deploy/README.md) reachable over
    HTTPS. Set `SIMBOX_CONSOLE_URL` on both hosts. Supply `SIMBOX_AUTH_TOKEN` privately on Linux.
 2. Prepare a dedicated clean Git checkout on an Apple Silicon Mac with Xcode and the matching
-   simulator runtime. Use the included [Demo project](Demo.xcodeproj) with its shared `Demo` scheme producing `Demo.app`
-   and a stable launch screen. Ignore `.simbox/` in Git. For a different project, change the
-   scheme and product path together. Use a fresh checkout to avoid stale build products.
+   simulator runtime. The included [Demo project](Demo.xcodeproj) has a shared `Demo` scheme
+   that produces `Demo.app` with a stable launch screen. Ignore `.simbox/` in Git.
+   For a different app, set `-project` to its checkout-relative Xcode project path and
+   `-scheme` to its shared scheme in [simbox.toml](simbox.toml). Update `PRODUCT` in
+   [run.py](run.py) to the matching simulator `.app` path. Use a fresh checkout to avoid
+   stale build products.
 3. Prepare a ready x86sim runtime on x86_64 Linux. Reserve the simulator name `compare` on both
    hosts. The workflow can create devices, install the app and stop devices it started. Use
    dedicated test devices, as app data and screenshots may persist.
