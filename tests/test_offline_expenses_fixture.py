@@ -21,6 +21,58 @@ def test_fixture_sources_are_self_contained() -> None:
     assert "pending=coffee" in (ROOT / "build.sh").read_text()
 
 
+def test_fixture_versions_are_spaced_and_ordered() -> None:
+    script = (ROOT / "build.sh").read_text()
+    assert "old) version_code=100; version_name=1.0.0" in script
+    assert "stable) version_code=200; version_name=1.1.0" in script
+    assert "broken) version_code=300; version_name=1.2.0" in script
+    assert "fixed) version_code=400; version_name=1.3.0" in script
+    assert '--version-code "$version_code"' in script
+    assert '--version-name "$version_name"' in script
+
+
+def test_built_apks_expose_metadata_and_allow_skipping_stable(tmp_path: Path) -> None:
+    sdk = Path(__import__("os").environ.get("ANDROID_HOME", ""))
+    aapt2 = sdk / "build-tools" / "35.0.0" / "aapt2"
+    if not aapt2.is_file():
+        pytest.skip("Android SDK 35 is required for APK metadata verification")
+    env = {**__import__("os").environ, "ANDROID_HOME": str(sdk), "SIMBOX_HOME": str(tmp_path)}
+    for variant in ("old", "stable", "broken", "fixed"):
+        subprocess.run(
+            ["bash", str(ROOT / "build.sh"), variant],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    metadata: dict[str, tuple[int, str]] = {}
+    for variant in ("old", "stable", "broken", "fixed"):
+        apk = tmp_path / "offline-expenses" / f"OfflineExpenses-{variant}.apk"
+        dump = subprocess.run(
+            [str(aapt2), "dump", "badging", str(apk)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+        line = next(row for row in dump.splitlines() if row.startswith("package:"))
+        import re
+
+        match = re.search(r"name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", line)
+        assert match is not None
+        assert match.group(1) == "org.simbox.offlineexpenses"
+        metadata[variant] = (int(match.group(2)), match.group(3))
+    assert metadata == {
+        "old": (100, "1.0.0"),
+        "stable": (200, "1.1.0"),
+        "broken": (300, "1.2.0"),
+        "fixed": (400, "1.3.0"),
+    }
+    assert metadata["old"][0] < metadata["broken"][0]
+    assert metadata["stable"][0] < metadata["broken"][0]
+
+
 def test_sync_service_is_duplicate_safe(tmp_path: Path) -> None:
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "service.py"), "--port", "0", "--data-dir", str(tmp_path)],
