@@ -1134,11 +1134,16 @@ class TestScopedHandoff:
             return {path.relative_to(self.home).as_posix() for path in self.home.rglob("*")}
 
         before = tree()
-        changed = dict(self.req, project_id="unapproved-project")
-        changed["request_digest"] = request_digest(changed)
-        with pytest.raises(MeshOperationError):
-            run_handoff_once(self.home, self.origin, self.key, self.session, changed, self.a.worker)
-        assert tree() == before
+        for field in ("project_id", "target_id"):
+            changed = {**self.req, field: "unapproved"}
+            del changed["request_digest"]
+            changed["request_digest"] = request_digest(changed)
+            with pytest.raises(MeshOperationError) as error:
+                run_handoff_once(
+                    self.home, self.origin, self.key, self.session, changed, self.a.worker
+                )
+            assert error.value.code == field.removesuffix("_id") + "_mismatch"
+            assert tree() == before
 
         with pytest.raises(MeshOperationError):
             run_handoff_once(self.home, self.origin, self.key, self.session, self.req, "invalid")
@@ -1149,6 +1154,25 @@ class TestScopedHandoff:
         with pytest.raises(MeshOperationError):
             self.worker()
         assert tree() == before
+
+    def test_competing_poll_cannot_overtake_first_dispatch(self) -> None:
+        self.submit()
+        attempted = False
+
+        def compete(*args: Any, **kwargs: Any) -> Any:
+            nonlocal attempted
+            response = mesh_exchange(*args, **kwargs)
+            if not attempted and response.get("phase") == "fork":
+                attempted = True
+                with pytest.raises(BlockingIOError):
+                    self.worker()
+            return response
+
+        with patch("simbox.deploy.mesh_worker.mesh_exchange", compete):
+            assert self.worker()["result"] == "completed"
+        assert attempted and self.status()["state"] == "completed"
+        (copy,) = self.home.rglob("fork.simstate")
+        assert copy.read_bytes() == self.seed
 
     def test_revoke_grant(self) -> None:
         self.submit()

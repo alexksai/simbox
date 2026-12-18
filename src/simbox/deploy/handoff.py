@@ -184,12 +184,15 @@ class Handoff:
             elif state != result:
                 reject("stale_result")
             return dict(reply, phase=phase, result=result)
-        if payload.keys() != fields:
+        preflight = payload.keys() == fields | {"preflight"} and payload["preflight"] is True
+        if not preflight and payload.keys() != fields:
             reject("invalid_poll")
         for phase, field in (("fork", "state"), ("cleanup", "cleanup")):
             if d[field] in ("queued", "dispatched"):
                 if phase == "fork":
                     self.check_seed()
+                if preflight:
+                    return dict(reply, ready=True)
                 retry = d[field] == "dispatched"
                 if not retry:
                     self.transition(phase, "dispatched")

@@ -80,8 +80,10 @@ received bytes against the digest and its own deterministic v1 fixture.
 Different archive encodings fail closed. No user archive, account, queue or
 database is imported.
 
-A directory lock serializes a run under
-`mesh/handoffs/<project>/<target>/<op_id>/`. Each phase journals intent before
+The broker checks the worker grant and request before the worker creates
+directories. This preflight neither dispatches work nor returns the seed.
+A directory lock under `mesh/handoffs/<project>/<target>/<op_id>/` covers
+the second authorization, dispatch and acknowledgement. Each phase journals intent before
 its effect and persists the result before upload. Retry the same call after a
 transport failure. A completed journal resends its result, an acknowledged
 operation returns an idle response with a receipt, and an interrupted or
