@@ -280,8 +280,8 @@ class Experiment:
     def run(self) -> None:
         self.report.update(stage="create", cleanup="unconfirmed")
         self.device = str(UUID(sim("create", self.name, DEVICE, RUNTIME_ID))).upper()
-        self.verify_device()
         try:
+            self.verify_device()
             self.report["stage"] = "boot"
             sim("bootstatus", self.device, "-b")
             self.probe()

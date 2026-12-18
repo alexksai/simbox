@@ -242,28 +242,43 @@ def test_upgrade_sequence(
     assert "live_claim" not in report
 
 
-@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize(
+    ("first", "cleanup"),
+    [
+        ("owned", "owned"),
+        ("owned", "foreign"),
+        ("foreign", "foreign"),
+        ("timeout", "owned"),
+        ("timeout", "foreign"),
+        ("timeout", "timeout"),
+    ],
+)
 def test_failure_receipt_and_cleanup(
     modules: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    owned: bool,
+    first: str,
+    cleanup: str,
 ) -> None:
     n = modules.native
     r = modules.runner
     revision = "ab" * 20
     device = str(uuid4()).upper()
     calls = []
+    inventory = iter((first, cleanup))
 
     def sim(op: str, *args: str) -> str:
         calls.append((op, *args))
         if op == "create":
             return device
         if op == "list":
+            identity = next(inventory)
+            if identity == "timeout":
+                raise subprocess.TimeoutExpired("sensitive data", 1)
             row = {
                 "udid": device,
-                "name": calls[0][1] if owned else "foreign",
+                "name": calls[0][1] if identity == "owned" else "foreign",
                 "deviceTypeIdentifier": n.DEVICE,
             }
             return json.dumps({"devices": {n.RUNTIME_ID: [row]}})
@@ -281,15 +296,24 @@ def test_failure_receipt_and_cleanup(
     assert device not in out and "sensitive" not in out
     report = json.loads(out)
     assert report["ok"] is report["live_claim"] is False
-    assert [c[0] for c in calls] == ["create", "list"] + (
-        ["bootstatus", "list", "delete"] if owned else []
-    )
+    expected = ["create", "list"]
+    if first == "owned":
+        expected.append("bootstatus")
+    expected.append("list")
+    if cleanup == "owned":
+        expected.append("delete")
+        assert calls[-1] == ("delete", device)
+    assert [c[0] for c in calls] == expected
     (receipt,) = tmp_path.rglob("receipt.*.json")
     assert receipt.stat().st_mode & 0o777 == 0o600
     private = json.loads(receipt.read_text())
     assert private["observations"] == {} and "observations" not in report
-    assert private["cleanup"] == report["cleanup"] == ("deleted" if owned else "unconfirmed")
-    assert report["failure_stage"] == ("boot" if owned else "create")
+    assert (
+        private["cleanup"]
+        == report["cleanup"]
+        == ("deleted" if cleanup == "owned" else "unconfirmed")
+    )
+    assert report["failure_stage"] == ("boot" if first == "owned" else "create")
     assert report["duration_seconds"] >= 0 and report["revision"] == revision
 
 
