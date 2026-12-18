@@ -31,3 +31,30 @@ candidate missing lunch produces this `first_difference` in the JSON report.
 Exit 2 means invalid arguments or unavailable or malformed evidence. The result
 covers server state only. It cannot establish device contents, upgrade behavior
 or which client wrote a row.
+
+## Replay a regression on Linux
+
+Run from the checkout with Python 3.12 or newer. Each invocation creates a
+temporary directory under `SIMBOX_HOME` and needs two free loopback ports.
+
+```bash
+PYTHONPATH=src python -m scripts.replay_expenses --candidate broken
+PYTHONPATH=src python -m scripts.replay_expenses --candidate fixed
+```
+
+The runner extracts one synthetic `.simstate` twice. It checks both pending
+queues against the original bytes and verifies that both HTTP histories are
+empty before upgrading either fork. Each service has its own in-memory ledger
+keyed by expense ID. Reconnect posts the migrated queue. Retry resends it to
+exercise idempotency. The runner reads both histories after each action and
+stops at the first failing step.
+
+The broken migration keeps only the first entry. Expect exit 1 at reconnect
+with candidate `e-lunch` count 0 instead of 1. The fixed migration preserves
+the queue and exits 0 after retry. Both runs use the same history assertion.
+Compare `queue_sha256` across runs and inspect both histories in `steps`.
+Exit 2 indicates invalid input, a rejected start or incomplete execution.
+
+This is **service-level evidence** from synthetic Python migrations and real
+loopback HTTP requests. It does not exercise an APK, device storage, UI,
+signing, or the Android example's sync implementation.
