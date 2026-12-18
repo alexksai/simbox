@@ -4,7 +4,13 @@ umask 077
 export LC_ALL=C
 cd -- "$(dirname -- "$0")"
 variant=${1:-fixed}
-case "$variant" in old|stable|broken|fixed) ;; *) echo "variant must be old, stable, broken, or fixed" >&2; exit 2;; esac
+case "$variant" in
+  old) version_code=100; version_name=1.0.0 ;;
+  stable) version_code=200; version_name=1.1.0 ;;
+  broken) version_code=300; version_name=1.2.0 ;;
+  fixed) version_code=400; version_name=1.3.0 ;;
+  *) echo "variant must be old, stable, broken, or fixed" >&2; exit 2;;
+esac
 rename=()
 suffix=${SIMBOX_EXPENSES_SUFFIX:-}
 if [[ -n "$suffix" ]]; then
@@ -20,7 +26,7 @@ printf '%s\n' "variant=$variant" "pending=coffee,4.50,EUR" "pending=lunch,12.00,
 javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.java v2/ExpenseClient.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$work" "$work"/classes/org/simbox/offlineexpenses/*.class
 "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
-"$tools/aapt2" link "${rename[@]}" -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
+"$tools/aapt2" link "${rename[@]}" --version-code "$version_code" --version-name "$version_name" -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
 (cd "$work" && zip -q app.zip classes.dex)
 "$tools/zipalign" -f 4 "$work/app.zip" "$work/aligned.apk"
 ks="$out/signing/test.p12"; passfile="$out/signing/password"
