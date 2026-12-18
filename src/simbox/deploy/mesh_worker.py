@@ -3384,8 +3384,17 @@ def run_handoff_once(
     ):
         reject("invalid_session")
     poll = dict(session, action="handoff", request=body, credential=credential)
-    # Hold the operation lock from poll through acknowledgement so a delayed
-    # dispatch cannot recreate a copy after cleanup.
+    # Authenticate and validate the dispatch before creating any
+    # request-derived directories. The per-operation lock below preserves
+    # serialization once the broker has approved the complete envelope.
+    job = mesh_exchange(origin, "poll", key, poll)
+    if validate_request(job.get("request")) != body or "phase" not in job:
+        reject("invalid_dispatch")
+    phase = job["phase"]
+    if phase is None:
+        return job
+    if phase not in ("fork", "cleanup") or time.time() >= body["expires_at"]:
+        reject("invalid_dispatch")
     workspace = home
     for part in ("mesh", "handoffs", body["project_id"], body["target_id"], body["op_id"]):
         workspace = workspace / part
@@ -3396,14 +3405,6 @@ def run_handoff_once(
     fd = os.open(workspace, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        job = mesh_exchange(origin, "poll", key, poll)
-        if validate_request(job.get("request")) != body or "phase" not in job:
-            reject("invalid_dispatch")
-        phase = job["phase"]
-        if phase is None:
-            return job
-        if phase not in ("fork", "cleanup") or time.time() >= body["expires_at"]:
-            reject("invalid_dispatch")
         journal = workspace / (phase + ".json")
         try:
             saved = json.loads(read_bounded_regular_bytes(journal, 8192))

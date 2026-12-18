@@ -1129,6 +1129,27 @@ class TestScopedHandoff:
         assert self.worker()["phase"] is None
         assert not list(self.home.rglob("fork.simstate"))
 
+    def test_rejected_scope_credentials_and_fence_leave_worker_tree_unchanged(self) -> None:
+        def tree() -> set[str]:
+            return {path.relative_to(self.home).as_posix() for path in self.home.rglob("*")}
+
+        before = tree()
+        changed = dict(self.req, project_id="unapproved-project")
+        changed["request_digest"] = request_digest(changed)
+        with pytest.raises(MeshOperationError):
+            run_handoff_once(self.home, self.origin, self.key, self.session, changed, self.a.worker)
+        assert tree() == before
+
+        with pytest.raises(MeshOperationError):
+            run_handoff_once(self.home, self.origin, self.key, self.session, self.req, "invalid")
+        assert tree() == before
+
+        self.submit()
+        self.broker.handoff(self.req, self.a.control, "revoke")
+        with pytest.raises(MeshOperationError):
+            self.worker()
+        assert tree() == before
+
     def test_revoke_grant(self) -> None:
         self.submit()
         self.broker.handoff(self.req, self.a.control, "revoke")
