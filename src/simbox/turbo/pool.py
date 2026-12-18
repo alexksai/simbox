@@ -1017,6 +1017,14 @@ def _extract_canonical_uuids(
 
 def _match_unique_inventory_uuid(devices: Sequence[Any], device_name: str) -> str | None:
     """Return the unique canonical UUID matching ``device_name`` in ``devices``, or ``None``."""
+    match = _match_inventory_entry(devices, device_name)
+    return match[0] if match else None
+
+
+def _match_inventory_entry(
+    devices: Sequence[Any], device_name: str
+) -> tuple[str, Mapping[str, Any]] | None:
+    """Keep identity and health from the same unique inventory row."""
     target_key = device_name.strip().lower()
     if not target_key:
         return None
@@ -1056,7 +1064,7 @@ def _match_unique_inventory_uuid(devices: Sequence[Any], device_name: str) -> st
             continue
         if x86sim_device_claims_uuid(other_entry, resolved_target):
             return None
-    return resolved_target
+    return resolved_target, matched_entry
 
 
 def _freeze_budget(timeout: float, deadline: float | None) -> float:
@@ -1296,10 +1304,12 @@ class TurboPoolMixin(TurboAutomationMixin):
         args.append("--json")
         return self._run_json(args, label="pool ksm", timeout=timeout)
 
-    # --- Tier 1: Paused Cgroup / SIGSTOP Freeze & Instant (<300ms) Thaw ---
+    # --- Cgroup / SIGSTOP freeze and thaw ---
 
     def _probe_device_uuid(self, device_name: str, *, timeout: float) -> str | None:
-        """Query live x86sim inventory to resolve the unique canonical UUID for ``device_name``."""
+        return _match_unique_inventory_uuid(self._inventory(timeout=timeout), device_name)
+
+    def _inventory(self, *, timeout: float) -> Sequence[Any]:
         try:
             list_fn = getattr(self, "list_devices", None)
             if not callable(list_fn):
@@ -1321,10 +1331,10 @@ class TurboPoolMixin(TurboAutomationMixin):
                 )
                 devices = client.list_devices(timeout=timeout)
         except (SimboxError, OSError):
-            return None
+            return ()
         if not isinstance(devices, Sequence) or isinstance(devices, (str, bytes)):
-            return None
-        return _match_unique_inventory_uuid(devices, device_name)
+            return ()
+        return devices
 
     @staticmethod
     def _clear_stale_completion_marker_locked(
@@ -1646,7 +1656,7 @@ class TurboPoolMixin(TurboAutomationMixin):
         expected_uuid: str | None = None,
         timeout: float = 30.0,
     ) -> FrozenDeviceRecord:
-        """Freeze a running Linux-native device at 0% CPU for instant <300ms wake."""
+        """Pause a running Linux-native device and record its process identities."""
         clean_dev = _validate_device_name(device)
         clean_timeout = _validate_timeout(timeout)
         clean_expected_uuid: str | None = None
@@ -1886,12 +1896,12 @@ class TurboPoolMixin(TurboAutomationMixin):
                     )
                     if not late:
                         break
-                    _freeze_budget(clean_timeout, retry_deadline)
                     if attempt == _SIGSTOP_RETRIES:
                         raise FreezeIdentityMismatchError(
                             f"Refusing pinned freeze for {clean_dev!r}: unstopped "
                             f"process(es) {late!r} after SIGSTOP retries."
                         )
+                    _freeze_budget(clean_timeout, retry_deadline)
                     if retry_deadline is None:
                         retry_deadline = time.monotonic() + min(
                             clean_timeout, _SIGSTOP_RETRY_SECONDS
@@ -2609,6 +2619,49 @@ class TurboPoolMixin(TurboAutomationMixin):
             raise pending_cancel
         return restored
 
+    def thaw_and_wait(self, device: str, *, timeout: float) -> dict[str, Any]:
+        """Resume once, then poll the same simulator outside the freeze lock."""
+        device = _validate_device_name(device)
+        budget = _validate_timeout(timeout, label="--wait-ready")
+        started = time.monotonic()
+        uid = self._probe_device_uuid(device, timeout=budget)
+        if uid is None:
+            raise IphoneBridgeError(
+                f"Cannot identify a unique simulator for {device!r} before thaw.",
+                hint="Check 'simbox native devices' and 'simbox turbo frozen'.",
+            )
+        result = self.thaw_device(device, expected_uuid=uid, reject_duplicate_for_uuid=uid)
+        if result.get("stale_record_retired"):
+            raise IphoneBridgeError(
+                f"Cleared stale freeze record for {device!r}. Its cgroup no longer exists.",
+                hint="Check 'simbox status' before starting the simulator.",
+            )
+        deadline = time.monotonic() + budget
+        reason = "readiness check timed out"
+        while (remaining := deadline - time.monotonic()) > 0:
+            match = _match_inventory_entry(self._inventory(timeout=remaining), device)
+            if match is None or match[0] != uid:
+                reason = "simulator identity changed or could not be confirmed"
+                break
+            row = match[1]
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if (
+                str(row.get("state")).strip().lower() in {"running", "booted"}
+                and row.get("home") is True
+                and row.get("responsive") is True
+                and row.get("hung") is False
+                and not row.get("unavailable")
+                and not row.get("hung_reason")
+            ):
+                return {**result, "ready": True, "ready_ms": round((now - started) * 1000, 2)}
+            time.sleep(min(0.25, deadline - now))
+        raise IphoneBridgeError(
+            f"Thaw completed for {device!r}, but readiness was not confirmed ({reason}).",
+            hint="Check 'simbox status' before continuing. Do not repeat the thaw.",
+        )
+
     def thaw_device(
         self,
         device: str,
@@ -2619,7 +2672,7 @@ class TurboPoolMixin(TurboAutomationMixin):
         expected_record: FrozenDeviceRecord | None = None,
         reject_duplicate_for_uuid: str | None = None,
     ) -> dict[str, Any]:
-        """Instantaneously wake a frozen native device (<300ms)."""
+        """Resume recorded processes without waiting for simulator readiness."""
         call_left_running: bool | None = False
         try:
             clean_dev = _validate_device_name(device)

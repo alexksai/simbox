@@ -1126,15 +1126,16 @@ Inspect or configure KSM page sharing.
 
 #### `simbox turbo freeze`
 
-Freeze a running native device at 0% CPU for instant &lt;300ms wake.
+Pause a native simulator and keep its processes in memory.
 
 - `device`: Running native device name.
 
 #### `simbox turbo thaw`
 
-Wake a frozen native device in &lt;300ms.
+Resume frozen processes, optionally waiting for a responsive simulator.
 
 - `device`: Frozen native device name.
+- `--wait-ready` `SECONDS`: After resuming, wait up to this many seconds for healthy Home inventory.
 
 #### `simbox turbo frozen`
 

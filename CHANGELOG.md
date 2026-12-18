@@ -11,6 +11,7 @@ Live Mac, Tart and signing verification remain open for 0.2.0.
 
 ### Added
 
+- `simbox turbo thaw DEVICE --wait-ready SECONDS` checks simulator identity and waits for healthy Home inventory after resuming processes. Plain thaw retains its existing behavior.
 - `simbox physical-ios` can inspect an existing trusted USB session and check a development IPA exported by an authorized Mac. The Mac bridge uses pinned SSH and manual signing. Device installation and launch still need live sign-off.
 - `simbox acceptance` checks the SimboxProbe revision on a selected backend and summarizes private receipts offline. Mock coverage and missing hosts remain separate from live results.
 - Linux VM routing now checks whether each QEMU binary can load before offering its runtimes.
