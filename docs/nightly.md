@@ -34,9 +34,11 @@ data changes.
 ## Build without publishing
 
 From a trusted checkout at the reviewed SHA, use a Python 3.12 virtual
-environment with Git, GNU coreutils and tar available.
+environment with Bash, Git, GNU coreutils, tar and diffutils available.
 
 ```bash
+set -e
+sha=$(git rev-parse HEAD)
 python -m pip install build==1.3.0 setuptools==80.9.0 wheel==0.45.1
 bash scripts/nightly.sh "$sha"
 ```
@@ -48,7 +50,8 @@ and SHA256SUMS. Preserve the previous directory for rollback.
 
 ## Maintainer dispatch
 
-GitHub requires the workflow on the default branch before manual dispatch.
+The Ubuntu publication job uses Bash, Git, GitHub CLI, jq, GNU coreutils
+and diffutils. GitHub requires the workflow on the default branch before manual dispatch.
 While it exists only on testing, use the local dry run above. Before enabling
 publication, configure the **nightly** environment with required reviewers,
 prevent self-review and allow only the protected testing branch. GitHub can
