@@ -20,6 +20,8 @@ from simbox.paths import SimboxPaths
 Build = Literal["stable", "broken", "fixed"]
 Expenses = tuple[tuple[str, int], ...]
 EXPECTED: Expenses = (("bus", 325), ("lunch", 1299))
+_BUNDLE_ID = "org.example.expenses"
+_PLATFORM = "linux"
 _LEDGER = "expenses.json"
 
 
@@ -36,8 +38,8 @@ def retain_history(paths: SimboxPaths, destination: Path) -> str:
         create_simstate(
             seed,
             name="synthetic-expenses",
-            bundle_id="org.example.expenses",
-            platform="linux",
+            bundle_id=_BUNDLE_ID,
+            platform=_PLATFORM,
             notes="Synthetic Linux fixture",
         )
         digest = hashlib.sha256(
@@ -110,7 +112,14 @@ def replay_history(
     with tempfile.TemporaryDirectory(dir=paths.home) as tmp:
         private = SimboxPaths(home=Path(tmp))
         if history is not None and parent_sha256 is not None:
-            fork = fork_simstate(private, history, name="upgrade", parent_sha256=parent_sha256)
+            fork = fork_simstate(
+                private,
+                history,
+                name="upgrade",
+                parent_sha256=parent_sha256,
+                expected_bundle_id=_BUNDLE_ID,
+                expected_platform=_PLATFORM,
+            )
             ledger = fork.workspace / "files/Documents" / _LEDGER
             expected = (json.dumps(_offline(1), indent=2, sort_keys=True) + "\n").encode()
             try:

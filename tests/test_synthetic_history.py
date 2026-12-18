@@ -57,10 +57,38 @@ def test_wrong_history_with_valid_digest(tmp_path: Path) -> None:
     create_simstate(
         archive,
         name="other",
-        bundle_id="org.example.other",
+        bundle_id="org.example.expenses",
+        platform="linux",
         files_map={"Documents/expenses.json": b"{}"},
     )
     pin = hashlib.sha256(archive.read_bytes()).hexdigest()
     with pytest.raises(FabricError, match="v1 offline"):
         replay_history(paths, "stable", history=archive, parent_sha256=pin)
     assert not list(paths.home.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("bundle_id", "platform"),
+    [
+        ("org.example.other", "linux"),
+        ("org.example.expenses", "ios"),
+        ("org.example.other", "ios"),
+    ],
+)
+def test_replay_rejects_wrong_identity(tmp_path: Path, bundle_id: str, platform: str) -> None:
+    paths = SimboxPaths(home=tmp_path / "runs")
+    genuine = tmp_path / "offline.simstate"
+    pin = retain_history(paths, genuine)
+    source = fork_simstate(paths, genuine, name="source", parent_sha256=pin)
+    ledger = (source.workspace / "files/Documents/expenses.json").read_bytes()
+    archive = tmp_path / "other.simstate"
+    create_simstate(
+        archive,
+        name="synthetic-expenses",
+        bundle_id=bundle_id,
+        platform=platform,
+        files_map={"Documents/expenses.json": ledger},
+    )
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with pytest.raises(FabricError, match=r"bundle|platform"):
+        replay_history(paths, "stable", history=archive, parent_sha256=digest)
