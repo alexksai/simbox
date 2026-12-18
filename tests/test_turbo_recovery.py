@@ -387,3 +387,46 @@ def test_tailnet_maximum_hold_includes_setup_time(
     monkeypatch.setattr(models, "run_bounded", run)
     assert NativeTurboClient(binary_path=exe).dev_device_tailnet("localhost", hold=86400) == "ok"
     assert timeouts == [86460.0]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["exited", "live", "permission_denied", "unknown", "reuse", "churn", "early", "replaced"],
+)
+def test_exit_during_uuid_verification(
+    device: Device, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    device.process(102)
+    (device.proc / "101/cgroup").unlink()
+    bind = freeze._pid_uuid_binding
+    vanished: list[int] = []
+
+    def disappear(pid: int, *args: Any, **kwargs: Any) -> str:
+        if (pid == 102 and not vanished) or (pid == 103 and outcome == "churn"):
+            (device.proc / str(pid)).rename(device.proc.parent / str(pid))
+            vanished.append(pid)
+            device.process(pid + 1)
+            return "unknown"
+        return bind(pid, *args, **kwargs)
+
+    def probe(pid: int) -> str:
+        assert pid in vanished
+        if outcome == "reuse":
+            device.process(pid)
+        if outcome == "replaced":
+            (device.proc / "101/stat").write_text("101 (sim) S " + "0 " * 18 + "999")
+        return "exited" if outcome in {"reuse", "churn", "early", "replaced"} else outcome
+
+    if outcome == "early":
+        monkeypatch.setattr(freeze, "_pid_uuid_binding", disappear)
+    else:
+        monkeypatch.setattr(pool, "pid_uuid_binding", disappear)
+    monkeypatch.setattr(pool, "probe_pid_liveness_independent", probe)
+    if outcome in {"exited", "early"}:
+        assert device.freeze().pids == ((101, 101), (103, 103))
+        assert device.signals == [(101, signal.SIGSTOP), (103, signal.SIGSTOP)]
+    else:
+        with pytest.raises(freeze.FreezeIdentityMismatchError):
+            device.freeze()
+        assert not device.signals
+    assert vanished == ([102, 103] if outcome == "churn" else [102])
