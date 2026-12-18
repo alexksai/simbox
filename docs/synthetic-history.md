@@ -16,8 +16,9 @@ with TemporaryDirectory() as directory:
     archive = paths.home / "offline.simstate"
     pin = retain_history(paths, archive)
     for build in ("stable", "broken", "fixed"):
-        result = replay_history(paths, build, history=archive, parent_sha256=pin,
-                                interrupt=build == "stable")
+        result = replay_history(
+            paths, build, history=archive, parent_sha256=pin, interrupt=build == "stable"
+        )
         print(result, result.passed)
     print("clean", replay_history(paths, "broken").passed)
 ```
