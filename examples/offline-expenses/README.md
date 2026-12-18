@@ -1,6 +1,6 @@
 # Offline expenses Android fixture
 
-This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Clean installs seed two expenses. An upgrade from the `old` variant to `broken` intentionally drops lunch, while a clean `broken` install remains complete. Successful sync retains local history. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
+This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Clean installs seed two expenses. Only the direct upgrade from `old` to `broken` intentionally drops pending lunch on reconnect. Launching or restarting before reconnect preserves both rows. Successful sync retains local history. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
 
 Build one or all variants with the local Android SDK.
 
@@ -42,6 +42,20 @@ Each fresh home generates a different signer, even for two builds of `fixed`. On
 ```
 
 The block verifies APKs without installing them and deletes the temporary keys and outputs on exit. To retain APKs, copy only the four APK files before the block exits. Keep the signing directory private. Leave `SIMBOX_EXPENSES_SUFFIX` unset for the original package. A nonempty suffix must start with a lowercase ASCII letter and contain at most 32 lowercase letters, digits or underscores.
+
+## Check reconnect behavior on the JVM
+
+From the repository root with JDK 17 on PATH, run
+`python -m pytest -v tests/test_android_expense_state.py`. The test compiles
+the same Java transitions as the Activity. It reconstructs launches from
+saved values and injects failed sends and failed writes. It uses an in-memory
+store and sender. Android storage, process death and UI still need device checks.
+
+The screen lists ID, description, amount, currency and sync state. Expect
+`e-coffee` (4.50 EUR) and `e-lunch` (12.00 EUR) to start pending. Each
+acknowledgement changes one row to `acked`. A retry skips acknowledged rows.
+After a storage failure the screen shows the last committed rows. A server
+may already have accepted the pending ID, so retry with the same service.
 
 ## Sync service
 

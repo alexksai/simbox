@@ -1,0 +1,96 @@
+package org.simbox.offlineexpenses;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** Run with assertions enabled. Reconstruct each launch from persisted values only. */
+public final class ExpenseStateTest {
+    private static final String COFFEE = "e-coffee|coffee|4.50|EUR";
+    private static final String LUNCH = "e-lunch|lunch|12.00|EUR";
+    private static final String BOTH = COFFEE + "|pending\n" + LUNCH + "|pending";
+    private ExpenseState disk = new ExpenseState("", "", false, false);
+    private final List<String> calls = new ArrayList<>();
+
+    private boolean save(ExpenseState next) {
+        disk = next;
+        return true;
+    }
+
+    private ExpenseState launch(String variant) {
+        ExpenseState loaded = new ExpenseState(disk.variant, disk.rows, disk.initialized,
+                disk.dropOnReconnect);
+        ExpenseState.Result result = loaded.launch(variant, this::save);
+        assert result.saved && result.state.rows.equals(disk.rows);
+        return result.state;
+    }
+
+    private boolean post(String[] payload) {
+        calls.add(String.join("|", payload));
+        return true;
+    }
+
+    private void upgrade(String origin, String target, boolean loseLunch) {
+        if (!origin.isEmpty()) assert launch(origin).rows.equals(BOTH);
+        assert launch(target).rows.equals(BOTH);
+        ExpenseState restarted = launch(target);
+        assert restarted.rows.equals(BOTH) && calls.isEmpty();
+        ExpenseState.Result sync = restarted.reconnect(this::save, this::post);
+        String expected = loseLunch ? COFFEE + "|acked" : BOTH.replace("pending", "acked");
+        assert sync.saved && sync.state.rows.equals(expected);
+        assert calls.equals(loseLunch ? Arrays.asList(COFFEE) : Arrays.asList(COFFEE, LUNCH));
+        assert launch(target).rows.equals(expected);
+        ExpenseState.Result retry = disk.reconnect(this::save, this::post);
+        assert retry.status().equals("Synced " + (loseLunch ? 1 : 2) + " expense(s), history retained");
+        assert calls.size() == (loseLunch ? 1 : 2);
+    }
+
+    private void partial() {
+        disk = new ExpenseState("old", COFFEE + "\n" + LUNCH, true, false);
+        ExpenseState legacy = launch("fixed");
+        assert legacy.rows.equals(BOTH);
+        ExpenseState.Result failed = legacy.reconnect(this::save, p -> false);
+        assert failed.status().equals("0 of 2 synced, 2 pending");
+        ExpenseState.Result partial = disk.reconnect(this::save, p -> post(p) && calls.size() == 1);
+        assert partial.status().equals("1 of 2 synced, 1 pending");
+        assert launch("fixed").rows.equals(COFFEE + "|acked\n" + LUNCH + "|pending");
+        assert disk.reconnect(this::save, p -> false).status().equals(partial.status());
+        assert disk.reconnect(this::save, this::post).status().startsWith("Synced 2 ");
+        assert calls.equals(Arrays.asList(COFFEE, LUNCH, LUNCH));
+        assert disk.rows.equals(BOTH.replace("pending", "acked"));
+    }
+
+    private void rejectedWrites() {
+        ExpenseState.Store reject = next -> false;
+        ExpenseState.Result seed = disk.launch("old", reject);
+        assert !seed.saved && seed.state.rows.isEmpty();
+        ExpenseState old = launch("old");
+        assert !old.launch("broken", reject).saved;
+        ExpenseState broken = launch("broken");
+        ExpenseState.Result drop = broken.reconnect(reject, this::post);
+        assert !drop.saved && drop.state.rows.equals(BOTH) && calls.isEmpty();
+        assert launch("broken").dropOnReconnect;
+        ExpenseState.Result ack = disk.reconnect(next -> next.rows.endsWith("|pending") && save(next),
+                this::post);
+        assert !ack.saved && ack.status().contains("Storage failure");
+        assert ack.state.rows.equals(COFFEE + "|pending") && !disk.dropOnReconnect;
+        assert launch("broken").reconnect(this::save, this::post).saved;
+        assert calls.equals(Arrays.asList(COFFEE, COFFEE));
+        assert disk.rows.equals(COFFEE + "|acked");
+    }
+
+    public static void main(String[] args) {
+        if (!ExpenseStateTest.class.desiredAssertionStatus()) throw new AssertionError("use -ea");
+        new ExpenseStateTest().upgrade("", "broken", false);
+        new ExpenseStateTest().upgrade("stable", "broken", false);
+        new ExpenseStateTest().upgrade("old", "stable", false);
+        new ExpenseStateTest().upgrade("old", "broken", true);
+        new ExpenseStateTest().upgrade("old", "fixed", false);
+        new ExpenseStateTest().partial();
+        new ExpenseStateTest().rejectedWrites();
+        ExpenseStateTest repaired = new ExpenseStateTest();
+        repaired.launch("old");
+        repaired.launch("broken");
+        repaired.upgrade("", "fixed", false);
+    }
+}
