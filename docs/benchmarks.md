@@ -5,7 +5,7 @@ Measure your own machine with `simbox native benchmark <device>` or
 
 These are engine and host measurements. End-to-end warm-pool CLI timings (for example, `simbox fabric pool warm iphone18 --backend linux-x86sim`) also include CLI startup, inventory checks, locking and state updates. The tables do not measure that full path.
 
-The results below were **live-verified** on an ordinary `x86_64` Linux laptop (**AMD Ryzen 7 5800H · 15 GiB RAM · integrated Radeon Vega `RADV RENOIR` + `/dev/udmabuf` · Linux 7.2**):
+The Linux host measurements were **live-verified** on an ordinary `x86_64` Linux laptop (**AMD Ryzen 7 5800H · 15 GiB RAM · integrated Radeon Vega `RADV RENOIR` + `/dev/udmabuf` · Linux 7.2**):
 
 - **Upstream [`x86Sim`](https://github.com/x86sim/x86sim) engine metrics:** All Linux zero-VM simulator boot times, RAM footprints, and Metal-on-Vulkan rendering performance below belong to upstream **`x86Sim`** (measured while orchestrated via `simbox native` / `simbox turbo`).
 - **Simbox orchestration & VM lifecycle metrics:** QMP zero-CPU standby (`46.9 ms` pause, `0.00% CPU`), sub-second VM wake to live SSH (`316 ms` median on `reims-vgpu` KVM), `simbox dev` SwiftUI/XCTest harness timings, and RFC 2083 validated screenshot/AX capture latency are measured across `simbox`'s orchestration layer.
@@ -52,6 +52,56 @@ ran on a shared Linux x86_64 host with a Ryzen 7 PRO 5850U, 14.9 GiB RAM and AMD
   command time was 285 ms. One immediate inventory reported Home and responsiveness alongside
   a hung state and a missing input listener. That cycle had no delayed sample. These measurements
   establish neither time to usable input nor cgroup freezer performance.
+
+### Mac-native simulator report
+
+Thanks to vibhuti (@vibhuti-bafna07) for sharing the completed Simbox 0.2.0 Mac-native simulator workflow results on Apple M5 hardware.
+
+Two supplied images show the same `COMPLETE` summary for Simbox 0.2.0 at `15b13b7`.
+We count it once as supplied evidence without an independently verified receipt. The short ID resolves to the candidate linked above. The Mac run date
+is unknown. The 17 December 2026 date above applies to Linux only.
+
+The summary identifies an Apple M5 with 16 GiB RAM, macOS 27.2 and Xcode 27.3.
+It lists an iPhone 18 Pro simulator running iOS 27.3 (24C64), `apple-hardware`
+provenance and a SwiftUI app with 500 synthetic positions. Timings include tool overhead.
+
+| Operation | Samples | Reported median |
+| --- | ---: | ---: |
+| New simulator boot to ready | 1 | 28.30 s |
+| Fresh Debug build | 1 | 25.22 s |
+| Unchanged build | 5 | 2.73 s |
+| App installation | 1 | 10.50 s |
+| First launch to `onAppear` | 1 | 5.72 s |
+| Relaunch to `onAppear` | 5 | 777.3 ms |
+| PNG capture | 6 | 430.7 ms |
+| State capture | 1 | 165.3 ms |
+| State restore | 1 | 224.5 ms |
+| XCTest | 1 | 7.83 s |
+| Reboot to ready | 5 | 2.50 s |
+
+The summary reports 100.0% changed pixels at 1206 × 2622 after switching to dark mode.
+That figure alone cannot establish visual correctness. The images include no test assertions,
+restored data comparison or command trace identifying which steps used the Simbox driver.
+
+#### Checklist for independent verification
+
+- [ ] Record UTC time, clean full Git SHA, imported Simbox path, app and harness revisions,
+  fixture seed, host specs, `sw_vers`, `xcodebuild -version` and `xcrun simctl list runtimes`.
+  Obtain the original harness and fixture before comparing timings.
+- [ ] Use an isolated `SIMBOX_HOME` and a disposable simulator matching the reported model
+  and runtime. Record the selected backend, provenance, exact commands, exit codes and
+  per-sample times. Define readiness and separate first boot from five shutdown/reboot cycles.
+- [ ] Build Debug from scratch and repeat unchanged five times. Compare stored and installed
+  app digests, record first appearance and repeat five terminate/relaunch cycles.
+- [ ] Retain light and dark PNGs and their diff. Capture known app data, mutate it, restore
+  it and check the original values. Save XCTest counts, failures and result bundle.
+- [ ] Share a redacted summary with artifact hashes and
+  have an independent reviewer verify the receipts against the same candidate.
+
+The [roadmap](../ROADMAP.md#remaining-work) still requires live Darwin verification.
+These images provide no independent sign-off for `mac-native` and cover neither Tart
+nor signed installation and launch on a paired iPhone. The [0.2.0 gates](../CHANGELOG.md)
+and [release checks](engineering/verification-matrix.md) remain open.
 
 ## Hardware support
 
