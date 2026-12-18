@@ -61,7 +61,7 @@ def test_checkpoint_roundtrip(
     output = capsys.readouterr().out
     assert "invented" not in output
     warning = json.loads(output)["warnings"][0]
-    assert all(key in warning for key in ("v0.1.5", "parent_state_id", "parent_sha256"))
+    assert all(key in warning for key in ("v0.1.5", "v0.1.6", "parent_state_id", "parent_sha256"))
     child = load_simstate(dest)
     assert json.loads(output)["state_id"] == child.state_id != seed.state_id
     assert (child.parent_state_id, child.parent_sha256) == (seed.state_id, digest)

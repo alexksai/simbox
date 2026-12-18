@@ -40,9 +40,9 @@ env/bin/simbox --version
 Confirm the version ends in `+g` followed by the reviewed SHA. The checksum
 detects corruption. Verify the artifact origin and commit independently. Keep
 your existing environment and state backup. Exit this shell to return to them
-or repeat with a prior run and SHA in another fresh directory. Older clients
-(including 0.1.5) may reject newer archives. A package downgrade cannot undo
-data changes.
+or repeat with a prior run and SHA in another fresh directory. Simbox 0.1.5
+and 0.1.6 reject nightly checkpoints with parent metadata. Keep the original
+archive for rollback. A package downgrade cannot undo data changes.
 
 ## Build without publishing
 

@@ -71,8 +71,8 @@ permissions, synthetic fixtures and the redaction setting come from the parent.
 An unredacted parent produces an unredacted checkpoint. The new archive has
 its own ID and records the immediate parent's ID and SHA-256. It is published
 read-only and never replaces an existing path. Keep the original archive for rollback.
-**Simbox v0.1.5 rejects child archives** because it does not recognize
-`parent_sha256` and `parent_state_id`. The newer reader accepts v0.1.5 archives.
+**Simbox v0.1.5 and v0.1.6 reject child archives** because neither recognizes
+`parent_sha256` and `parent_state_id`. The nightly reader accepts archives from both releases.
 
 Edit only supported app files under `files/`. Checkpoint rejects changes to
 metadata, files the packer would omit, and changes to an app preferences plist
