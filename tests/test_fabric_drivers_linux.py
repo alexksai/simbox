@@ -459,6 +459,8 @@ class TestLinuxX86SimDriver:
         installed = driver.install_app("fixture-phone", app)
         launched = driver.launch_app("fixture-phone", "com.example.probe")
         assert installed.ok and launched.ok
+        recorded = json.loads(state.read_text())["devices"]["fixture-phone"].get("installed_app")
+        assert recorded == str(app)
         stopped = driver.stop_device("fixture-phone")
         assert stopped.ok
         restarted = driver.boot_device("fixture-phone", preset="iphone18")
