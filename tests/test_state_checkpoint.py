@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
 from simbox.cli import main
 from simbox.errors import FabricError
+from simbox.fabric import state_fork
 from simbox.fabric.simstate import (
     SimstateEnvironment,
     SyntheticKeychainItem,
@@ -56,6 +59,8 @@ def test_checkpoint_roundtrip(
     assert main(args) == 0
     output = capsys.readouterr().out
     assert "invented" not in output
+    warning = json.loads(output)["warnings"][0]
+    assert all(key in warning for key in ("v0.1.5", "parent_state_id", "parent_sha256"))
     child = load_simstate(dest)
     assert json.loads(output)["state_id"] == child.state_id != seed.state_id
     assert (child.parent_state_id, child.parent_sha256) == (seed.state_id, digest)
@@ -100,3 +105,86 @@ def test_checkpoint_integrity(tmp_path: Path, fault: str) -> None:
             checkpoint_simstate(paths, dest, name="child", parent=parent, parent_sha256=digest)
         assert not dest.exists()
     assert not list(tmp_path.glob(".checkpoint-*"))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "environment.json",
+        "stray",
+        "files/unsupported",
+        "files/Documents/keychain.db",
+        "files/Library/Preferences/com.example.demo.plist",
+    ],
+)
+def test_checkpoint_rejects_ignored_edits(tmp_path: Path, entry: str) -> None:
+    paths = SimboxPaths(home=tmp_path)
+    parent = tmp_path / "parent"
+    create_simstate(
+        parent,
+        name="seed",
+        bundle_id="com.example.demo",
+        defaults={"count": 2},
+        redact=False,
+        environment=SimstateEnvironment(timezone="UTC"),
+    )
+    digest = hashlib.sha256(parent.read_bytes()).hexdigest()
+    workspace = fork_simstate(paths, parent, name="child", parent_sha256=digest).workspace
+    edited = workspace / entry
+    edited.parent.mkdir(parents=True, exist_ok=True)
+    edited.write_bytes(b"edited")
+    dest = tmp_path / "out"
+    with pytest.raises(FabricError):
+        checkpoint_simstate(paths, dest, name="child", parent=parent, parent_sha256=digest)
+    assert not dest.exists() and edited.read_bytes() == b"edited"
+
+
+def test_checkpoint_interruption_and_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = SimboxPaths(home=tmp_path)
+    parent = tmp_path / "parent"
+    create_simstate(
+        parent,
+        name="seed",
+        bundle_id="com.example.demo",
+        files_map={"Documents/value": b"original"},
+    )
+    digest = hashlib.sha256(parent.read_bytes()).hexdigest()
+    dest = tmp_path / "out"
+    for name in ("one", "two"):
+        fork = fork_simstate(paths, parent, name=name, parent_sha256=digest)
+        (fork.workspace / "files/Documents/value").write_text(name)
+
+    def publish(name: str) -> bool:
+        try:
+            checkpoint_simstate(paths, dest, name=name, parent=parent, parent_sha256=digest)
+        except FabricError as error:
+            if "already exists" not in str(error):
+                raise
+            return False
+        return True
+
+    def interrupt(src: Path, dst: Path) -> bool:
+        assert dst == dest and load_simstate(src).parent_sha256 == digest
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state_fork, "try_rename_noreplace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            publish("one")
+    assert not dest.exists() and not list(tmp_path.glob(".checkpoint-*"))
+    barrier = Barrier(2)
+    rename = state_fork.try_rename_noreplace
+
+    def race(src: Path, dst: Path) -> bool | None:
+        barrier.wait(timeout=10)
+        return rename(src, dst)
+
+    monkeypatch.setattr(state_fork, "try_rename_noreplace", race)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(publish, ("one", "two")))
+    assert sum(results) == 1
+    extract_simstate(dest, tmp_path / "restored")
+    assert (tmp_path / "restored/files/Documents/value").read_text() == (
+        "one" if results[0] else "two"
+    )
+    assert hashlib.sha256(parent.read_bytes()).hexdigest() == digest

@@ -101,6 +101,10 @@ def _verified_bytes(state_file: Path | str, parent_sha256: str) -> bytes:
     return data
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def checkpoint_simstate(
     paths: SimboxPaths, dest_path: Path | str, *, name: str, parent: Path | str, parent_sha256: str
 ) -> SimstateFixture:
@@ -130,11 +134,18 @@ def checkpoint_simstate(
                 != record
             ):
                 raise FabricError("Fork lineage does not match the verified parent")
-            if (
-                read_bounded_regular_bytes(workspace / "state.json", MAX_SIMSTATE_JSON_BYTES)
-                != (original / "state.json").read_bytes()
-            ):
-                raise FabricError("Fork manifest does not match the verified parent")
+            # Only files/ is editable. Never silently replace edited metadata
+            # (including optional environment and keychain fixtures) from the parent.
+            metadata = {entry.name for entry in original.iterdir() if entry.name != "files"}
+            for entry in workspace.iterdir():
+                if entry.name not in metadata and entry.name not in {"files", "fork.json"}:
+                    raise FabricError("Unexpected fork entry outside files/")
+            for member in metadata:
+                if (
+                    read_bounded_regular_bytes(workspace / member, MAX_SIMSTATE_WIRE_BYTES)
+                    != (original / member).read_bytes()
+                ):
+                    raise FabricError("Fork metadata does not match the verified parent")
             files = workspace / "files"
             staged = Path(tmp) / "child.simstate"
             create_simstate(
@@ -157,6 +168,24 @@ def checkpoint_simstate(
                 parent_sha256=parent_sha256,
             )
             child = load_simstate(staged)
+            if fixture.defaults:
+                # Restore generates this plist from the parent's defaults.
+                prefs = f"files/Library/Preferences/{fixture.bundle_id}.plist".casefold()
+                for member in fixture.member_hashes.keys() | child.member_hashes.keys():
+                    if member.casefold() == prefs and fixture.member_hashes.get(
+                        member
+                    ) != child.member_hashes.get(member):
+                        raise FabricError("Cannot edit preferences overridden by parent defaults")
+            # Packing normally filters unsupported locations and keychain artifacts.
+            # In a writable fork that would discard edits without telling the caller.
+            if files.exists():
+                for directory, dirs, names in files.walk(on_error=_raise_walk_error):
+                    if any((directory / d).is_symlink() for d in dirs):
+                        raise FabricError("Unexpected symlink in fork")
+                    for filename in names:
+                        member = (directory / filename).relative_to(workspace).as_posix()
+                        if member not in child.member_hashes:
+                            raise FabricError(f"Checkpoint would omit unsupported file: {member}")
             staged.chmod(0o400)
             published = try_rename_noreplace(staged, dest)
             if published is None:
