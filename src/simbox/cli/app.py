@@ -7,7 +7,7 @@ import os
 import sys
 from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
-from typing import Any, NoReturn, TypeVar, overload
+from typing import TYPE_CHECKING, Any, NoReturn, TypeVar, overload
 
 from simbox import get_version
 from simbox.cli.acceptance import handle_acceptance, register_acceptance
@@ -132,10 +132,41 @@ class _CliUsageError(Exception):
         self.message = message
 
 
+if TYPE_CHECKING:
+    from _typeshed import SupportsWrite
+
+
 class _SimboxArgumentParser(argparse.ArgumentParser):
     """ArgumentParser preserving ``--`` forwarded tails consistently across CPython 3.12.0+."""
 
     double_dash_tail_dest: str | None = None
+
+    def _print_message(self, message: str, file: SupportsWrite[str] | None = None) -> None:
+        # argparse suppresses OSError, including EPIPE on unbuffered stdout.
+        # Let main handle failed writes just as it handles failed flushes.
+        if file is not None and file is sys.stdout:
+            if message:
+                file.write(message)
+            return
+        super()._print_message(message, file)
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        """Flush argparse output before ``SystemExit`` reaches interpreter shutdown.
+
+        Help and version actions call ``ArgumentParser.exit`` directly, so the
+        outer ``main`` exception handler cannot translate a pipe closed by the
+        consumer.  Flushing here makes that path deterministic and replaces the
+        Python stream after ``EPIPE`` so shutdown does not emit a second error.
+        """
+        if message:
+            self._print_message(message, sys.stderr)
+        if status == 0:
+            try:
+                sys.stdout.flush()
+            except BrokenPipeError:
+                _silence_broken_stdout()
+                raise SystemExit(int(ExitCode.BROKEN_PIPE)) from None
+        raise SystemExit(status)
 
     def error(self, message: str) -> NoReturn:
         if _JSON_USAGE_ERRORS.get():
@@ -368,13 +399,21 @@ def _handle_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
 
 def _silence_broken_stdout() -> None:
-    """Redirect stdout fd to /dev/null so interpreter shutdown flush never exits 120."""
+    """Replace stdout so shutdown flushes cannot report the broken pipe.
+
+    Do not replace the descriptor underneath ``sys.stdout``.  Test runners and
+    embedders may own that descriptor and still need to read it during their
+    teardown.  A descriptor-level ``dup2`` therefore turns an otherwise
+    handled broken pipe into an ``EBADF`` during pytest capture teardown.
+    """
     try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, sys.stdout.fileno())
-        finally:
-            os.close(devnull)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        sys.stdout = open(  # noqa: SIM115 - intentionally retained until process shutdown
+            os.devnull,
+            "w",
+            encoding=encoding,
+            errors="backslashreplace",
+        )
     except (OSError, ValueError):
         pass
 
@@ -412,7 +451,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             _JSON_USAGE_ERRORS.reset(token)
 
         if args.command is None:
-            parser.print_help()
+            try:
+                parser.print_help()
+                sys.stdout.flush()
+            except BrokenPipeError:
+                _silence_broken_stdout()
+                return int(ExitCode.BROKEN_PIPE)
             return int(ExitCode.OK)
         want_json = bool(getattr(args, "json", False))
         structured_rc = _use_structured_exit_codes()
