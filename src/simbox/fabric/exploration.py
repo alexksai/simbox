@@ -30,7 +30,9 @@ class OrderingFixture:
     def __post_init__(self) -> None:
         if not isinstance(self.events, tuple) or not self.events:
             raise FabricError("Ordering fixture must contain at least one event")
-        if len(self.events) > 256 or any(not isinstance(event, str) or not event for event in self.events):
+        if len(self.events) > 256 or any(
+            not isinstance(event, str) or not event for event in self.events
+        ):
             raise FabricError("Ordering fixture events must be non-empty strings (maximum 256)")
         if len(set(self.events)) != len(self.events):
             raise FabricError("Ordering fixture events must be unique")
@@ -55,7 +57,7 @@ def perturb_event_order(fixture: OrderingFixture, seed: int | None) -> OrderingR
     order = list(fixture.events)
     if seed is None:
         return OrderingRun(seed=None, order=fixture.events, perturbed=False)
-    random.Random(seed).shuffle(order)
+    random.Random(seed).shuffle(order)  # noqa: S311 - reproducible test exploration
     return OrderingRun(seed=seed, order=tuple(order), perturbed=tuple(order) != fixture.events)
 
 
@@ -65,8 +67,10 @@ def replay_event_order(fixture: OrderingFixture, order: Sequence[str]) -> tuple[
     if not isinstance(fixture, OrderingFixture):
         raise FabricError("fixture must be an OrderingFixture")
     replayed = tuple(order)
-    if replayed != fixture.events and set(replayed) != set(fixture.events):
+    if len(replayed) != len(fixture.events) or any(
+        not isinstance(event, str) for event in replayed
+    ):
         raise FabricError("Replay order must contain each fixture event exactly once")
-    if len(replayed) != len(fixture.events) or set(replayed) != set(fixture.events):
+    if set(replayed) != set(fixture.events):
         raise FabricError("Replay order must contain each fixture event exactly once")
     return replayed
