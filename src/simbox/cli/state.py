@@ -60,7 +60,8 @@ def register_state_parsers(
         "state",
         parents=[json_parent],
         allow_abbrev=False,
-        help="Pack, verify, extract, fork, diff, capture, and restore portable .simstate fixtures.",
+        help="Pack, verify, extract, fork, checkpoint, diff, capture, and restore "
+        "portable .simstate fixtures.",
     )
     state_sub = state_p.add_subparsers(dest="state_cmd", required=True)
 
@@ -147,6 +148,19 @@ def register_state_parsers(
     )
     fork_p.add_argument(
         "--parent-sha256", required=True, help="Expected lowercase SHA-256 of the archive bytes."
+    )
+
+    checkpoint = state_sub.add_parser(
+        "checkpoint",
+        parents=[child_json],
+        allow_abbrev=False,
+        help="Save a writable fork as a new .simstate archive without replacing existing files.",
+    )
+    checkpoint.add_argument("name", help="Workspace name under SIMBOX_HOME/state-forks.")
+    checkpoint.add_argument("dest", help="New .simstate archive path outside state-forks.")
+    checkpoint.add_argument("--parent", required=True, help="Original parent .simstate archive.")
+    checkpoint.add_argument(
+        "--parent-sha256", required=True, help="Trusted SHA-256 of the parent archive."
     )
 
     diff_p = state_sub.add_parser(
@@ -317,6 +331,29 @@ def handle_state_command(
             emit_fabric_json({"ok": True, **fork.to_dict()}, domain="state")
         else:
             print_output(f"Forked .simstate {fork.parent_state_id} -> {fork.workspace}")
+        return 0
+
+    if cmd == "checkpoint":
+        fixture = resolve_attr("checkpoint_simstate")(
+            paths,
+            require_cli_path(args.dest, "dest", err_cls=FabricError),
+            name=args.name,
+            parent=require_cli_path(args.parent, "parent", err_cls=FabricError),
+            parent_sha256=args.parent_sha256,
+        )
+        if want_json:
+            emit_fabric_json(
+                {
+                    "ok": True,
+                    "state_id": fixture.state_id,
+                    "parent_state_id": fixture.parent_state_id,
+                    "parent_sha256": fixture.parent_sha256,
+                    "dest": str(args.dest),
+                },
+                domain="state",
+            )
+        else:
+            print_output(f"Checkpointed {args.name} as {fixture.state_id} -> {args.dest}")
         return 0
 
     if cmd == "diff":

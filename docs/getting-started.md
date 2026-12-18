@@ -53,6 +53,26 @@ The JSON result and each workspace’s `fork.json` record the parent state ID,
 archive digest, workspace path and restore method. The metadata describes
 the initial extraction. Editing files does not update it or affect a live device.
 
+### Checkpoint a fork
+
+Pause edits while taking a checkpoint. Use the original parent and its trusted
+digest from the fork step. Choose a new path in an existing directory outside
+`state-forks`.
+
+```bash
+simbox state checkpoint a changed.simstate --parent parent.simstate --parent-sha256 "$digest"
+simbox state verify changed.simstate
+simbox state diff parent.simstate changed.simstate
+```
+
+Simbox checks the fork record and manifest against the verified parent. Only
+app files under the usual pack directories come from the workspace. Defaults,
+permissions, synthetic fixtures and the redaction setting come from the parent.
+An unredacted parent produces an unredacted checkpoint. The new archive has
+its own ID and records the immediate parent's ID and SHA-256. It is published
+read-only and never replaces an existing path. Use a checkpoint-aware Simbox
+version to read these archives because older readers reject the lineage fields.
+
 ## Optional Linux simulator setup
 
 The steps below set up an iPhone on a Linux desktop. Budget time for two large downloads,
