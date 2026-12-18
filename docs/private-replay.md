@@ -14,8 +14,12 @@ and worker keys already provisioned.
 from simbox.fabric.private_replay import PrivateReplay
 
 with PrivateReplay(
-    directory / "broker", archive, parent_sha256=digest,
-    expected=b"paid", worker_keys=keys, ttl=600,
+    directory / "broker",
+    archive,
+    parent_sha256=digest,
+    expected=b"paid",
+    worker_keys=keys,
+    ttl=600,
 ) as grant:
     give_reviewers(grant.reference)
     grant.serve_forever()
@@ -29,9 +33,7 @@ separately. Use a fresh SIMBOX_HOME per worker.
 from simbox.fabric.private_replay import replay_private
 from simbox.paths import SimboxPaths
 
-receipt = replay_private(
-    SimboxPaths.resolve(), reference, endpoint=socket_path, worker_key=my_key
-)
+receipt = replay_private(SimboxPaths.resolve(), reference, endpoint=socket_path, worker_key=my_key)
 ```
 
 Compare the parent and expected and observed SHA-256 values across receipts.
