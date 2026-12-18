@@ -20,6 +20,11 @@ def test_probe_package_identity(tmp_path: Path, isolated: bool) -> None:
     timeout = tmp_path / "timeout"
     timeout.write_text('#!/bin/sh\nshift\nexec "$@"\n')
     timeout.chmod(0o700)
+    openssl = tmp_path / "openssl"
+    openssl.write_text(
+        '#!/bin/sh\n[ "$*" = "rand -hex 12" ] || exit 1\nprintf "%s\\n" "$TEST_SUFFIX"\n'
+    )
+    openssl.chmod(0o700)
     for tool in (tmp_path / "javac", tools / "d8"):
         tool.write_text("#!/bin/sh\nexit 0\n")
         tool.chmod(0o700)
@@ -36,7 +41,8 @@ def test_probe_package_identity(tmp_path: Path, isolated: bool) -> None:
     if isolated:
         args.append("--isolated")
     packages = set()
-    for _ in range(2):
+    for suffix in ("ab" * 12, "cd" * 12):
+        env["TEST_SUFFIX"] = suffix
         result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=10)
         assert result.returncode == 42, result.stderr
         flags = result.stdout.splitlines()
@@ -45,6 +51,7 @@ def test_probe_package_identity(tmp_path: Path, isolated: bool) -> None:
         if isolated:
             package = flags[flags.index("--rename-manifest-package") + 1]
             assert re.fullmatch(r"org\.example\.simboxprobe\.p[0-9a-f]{24}", package)
+            assert package.endswith(suffix)
             packages.add(package)
         else:
             assert "--rename-manifest-package" not in flags
