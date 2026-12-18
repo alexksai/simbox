@@ -15,7 +15,8 @@ import pytest
 from simbox.fabric.artifacts import ArtifactStore
 from simbox.fabric.interop import SimlockLease, list_simlock_leases
 from simbox.fabric.regression import Observation, Probe, bisect_regression
-from simbox.fabric.regression_worker import leased_runner
+from simbox.fabric.regression_worker import RestoredAttempt, leased_runner, restored_runner
+from simbox.fabric.simstate import create_simstate
 from simbox.paths import SimboxPaths
 
 HISTORY = tuple((f"{i:040x}", f"{i:064x}") for i in range(1, 257))
@@ -135,7 +136,21 @@ def test_restore_and_reuse_verified_synthetic_builds() -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["exact", "missing", "retry", "timeout", "reversal", "tamper", "wrong-id", "manifest", "error"],
+    [
+        "exact",
+        "missing",
+        "retry",
+        "timeout",
+        "reversal",
+        "tamper",
+        "wrong-id",
+        "manifest",
+        "error",
+        "deleted",
+        "drift",
+        "assertion",
+        "invalid",
+    ],
 )
 def test_git_fixture_history(tmp_path: Path, case: str) -> None:
     git_bin = which("git", path=os.defpath)
@@ -188,17 +203,39 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
     if case == "missing":
         builds[boundary] = None
     checkpoint, expected = b"41", b"42"
+    archive = tmp_path / "seed.simstate"
+    create_simstate(
+        archive,
+        name="seed",
+        bundle_id="org.example.counter",
+        files_map={"Documents/counter": checkpoint},
+    )
+    if case == "invalid":
+        archive.write_bytes(b"bad archive")
+    pin = sha256(archive.read_bytes()).hexdigest()
+    states: set[Path] = set()
     attempts: Counter[str] = Counter()
 
+    if case == "deleted":
+        store.payload_path(artifacts[boundary]).unlink()
     if case == "wrong-id":
         artifacts[boundary] = artifacts[revisions[0]]
     if case == "manifest":
         (store.manifests_dir / f"{artifacts[boundary]}.json").write_text("{}")
     grants: set[str] = set()
 
-    def execute(lease: SimlockLease, probe: Probe, blob: bytes, end: float) -> Observation:
+    def execute(attempt: RestoredAttempt) -> Observation:
         nonlocal deadline
-        deadline = min(deadline, end)
+        lease, probe, blob = attempt.lease, attempt.inputs, attempt.build
+        deadline = min(deadline, attempt.deadline)
+        assert attempt.state_dir not in states
+        states.add(attempt.state_dir)
+        counter_path = attempt.state_dir / "files/Documents/counter"
+        seed = counter_path.read_bytes()
+        assert seed == checkpoint
+        counter_path.write_bytes(b"999")
+        if case == "drift":
+            archive.write_bytes(b"changed")
         assert lease.resource == "linux-fixture"
         assert lease.lease_id not in grants
         grants.add(lease.lease_id)
@@ -209,8 +246,8 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
         actual = Probe(
             revision,
             sha256(blob).hexdigest(),
-            sha256(checkpoint).hexdigest(),
-            sha256(expected).hexdigest(),
+            pin,
+            sha256(attempt.assertion).hexdigest(),
         )
         assert actual == probe
         attempts[revision] += 1
@@ -231,7 +268,7 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
                 "-c",
                 "import sys; print(sum(map(int, sys.stdin.buffer.read().split())))",
             ],
-            input=checkpoint + b" " + blob,
+            input=seed + b" " + blob,
             env={"LC_ALL": "C"},
             capture_output=True,
             check=True,
@@ -244,13 +281,27 @@ def test_git_fixture_history(tmp_path: Path, case: str) -> None:
 
     result = bisect_regression(
         tuple(builds.items()),
-        run=leased_runner(store, "linux-fixture", artifacts, execute),
-        checkpoint_sha256=sha256(checkpoint).hexdigest(),
+        run=restored_runner(
+            store,
+            "linux-fixture",
+            artifacts,
+            execute,
+            checkpoint=archive,
+            assertion=b"43" if case == "assertion" else expected,
+        ),
+        checkpoint_sha256=pin,
         assertion_sha256=sha256(expected).hexdigest(),
     )
     assert not list_simlock_leases(store.paths, include_expired=True)
+    assert not list(store.paths.home.glob(".regression-*"))
+    if case in ("drift", "assertion", "invalid"):
+        assert result.status == "inconclusive"
+        assert len(states) == int(case == "drift")
+        if case != "invalid":
+            assert result.reason == "inputs changed"
+        return
     expected_attempts = {rev: 2 for rev, build in builds.items() if build is not None}
-    if case in ("wrong-id", "manifest"):
+    if case in ("wrong-id", "manifest", "deleted"):
         del expected_attempts[boundary]
     if case == "tamper":
         expected_attempts[boundary] = 1
