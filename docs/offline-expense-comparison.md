@@ -58,3 +58,32 @@ Exit 2 indicates invalid input, a rejected start or incomplete execution.
 This is **service-level evidence** from synthetic Python migrations and real
 loopback HTTP requests. It does not exercise an APK, device storage, UI,
 signing, or the Android example's sync implementation.
+
+## Find the first loss and verify the fix
+
+From the checkout root on Linux with Python 3.12+ and loopback available, run
+
+```bash
+PYTHONPATH=src python -m scripts.bisect_expenses
+```
+
+The command saves one two-expense checkpoint and stages five small JSON
+migration descriptors in a temporary artifact store under `SIMBOX_HOME`.
+The revision IDs identify synthetic fixtures. They do not identify Git commits
+or APKs. The search checks four ordered revisions twice each. Every attempt
+leases a local worker, verifies its build, restores a private queue, and checks
+an empty HTTP service before migration. Successful reconnects trigger a retry.
+
+Expect `search.status` to be `exact`. The second entry in `history` is the last
+pass and the third is the first failure. Both broken revisions lose `e-lunch`
+at reconnect. The fifth build runs twice outside the search because it repairs
+the regression. Compare the checkpoint and assertion hashes in
+`search.observations` and `fix`. Both repairs must preserve coffee and lunch
+exactly once after reconnect and retry. Times are seconds since startup.
+The command removes the temporary store and checkpoint on exit.
+
+Exit 0 confirms this whole sequence, including the expected failures.
+Exit 1 means the evidence did not confirm it. Inspect `search.uncertain` and
+the outcomes for unavailable probes. Exit 2 indicates invalid arguments or
+an incomplete experiment. This exercises real loopback HTTP with synthetic
+migrations. It provides no device or installed-app evidence.
