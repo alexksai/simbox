@@ -128,6 +128,8 @@ The additional drivers cover device lifecycle and selected app operations. The [
 
 ### Remaining work
 
+The [0.2.0 Mac simulator report](docs/benchmarks.md#mac-native-simulator-report) provides timing evidence for the native workflow. Independent live verification remains open.
+
 Verify the Darwin drivers on live hosts and run a direct Android driver comparison across emulators. The acceptance harness can use an explicit Tart guest session. General driver app operations remain unavailable. Physical iOS screenshot capture remains unavailable.
 
 ---
