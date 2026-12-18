@@ -90,3 +90,37 @@ remaining comparisons to run. An observation, install or launch error stops
 the run and earlier forks may already have changed. Discard the working copies
 and restore fresh forks before retrying. Sync, clean-install controls and
 checkpoint creation remain separate experiments.
+
+### Compare the visible offline expenses listing
+
+For the [offline expenses fixture](https://github.com/anshpay/simbox/pull/142),
+record an uncompressed UTF-8 UI Automator hierarchy once the screen is ready,
+before reconnecting. Use the same observer for the saved old checkpoint,
+each restored fork and every candidate. For example, inside the probe above,
+bind the observation to the selected AVD and the expected build for that step.
+
+```python
+from simbox.fabric.expense_snapshot import observe_expenses
+
+state = observe_expenses(
+    xml_bytes,
+    package=package,
+    variant=expected_variant,
+    apk_sha256=installed_apk_sha256,
+)
+```
+
+Return `state` from the probe. Save the old state's `history_sha256` as
+`saved_digest`. For isolated packages pass the complete suffixed ID throughout.
+The caller must establish capture freshness, device identity and the installed
+APK digest independently. Offline replay cannot establish these or prove an
+upgrade occurred. Never substitute a saved capture for a fresh runner check.
+
+The observer requires the title, listing, retry button and pending screen status
+in the fixture layout. It hashes visible label, amount and EUR currency as
+single-space-separated fields, sorted by row and joined with LF without a
+final newline. Duplicates count. Missing or unreadable listings raise
+`FabricError`. A valid coffee-only listing compares unequal to the two-row
+checkpoint. Check fresh installs separately against that checkpoint, including
+broken. This comparison says nothing about hidden IDs, per-row pending flags
+or the server ledger. The repository tests use synthetic XML only.
