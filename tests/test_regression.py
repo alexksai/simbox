@@ -300,3 +300,99 @@ def test_worker_contention_and_expired_result(
     assert run(probe).outcome == "unavailable"
     assert calls == [15.0]
     assert not list_simlock_leases(store.paths, include_expired=True)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_changed_worker_checkpoint_aborts_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from simbox.fabric import regression_worker
+
+    store = ArtifactStore(SimboxPaths(tmp_path / "home"))
+    source = tmp_path / "build"
+    source.write_bytes(b"1")
+    build = sha256(source.read_bytes()).hexdigest()
+    artifact = store.put(source).artifact_id
+    history = tuple((rev, build) for rev, _ in HISTORY[:3])
+    now = 10.0
+    monkeypatch.setattr(regression_worker, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def execute(lease: SimlockLease, probe: Probe, data: bytes, deadline: float) -> Observation:
+        nonlocal now
+        if probe.revision == history[1][0]:
+            if late:
+                now = deadline
+            return Observation(replace(probe, checkpoint_sha256="f" * 64), "pass")
+        return Observation(probe, "pass" if probe.revision == history[0][0] else "fail")
+
+    result = bisect_regression(
+        history,
+        checkpoint_sha256=PINS["checkpoint_sha256"],
+        assertion_sha256=PINS["assertion_sha256"],
+        run=leased_runner(store, "fixture", {rev: artifact for rev, _ in history}, execute),
+    )
+    assert not list_simlock_leases(store.paths, include_expired=True)
+    assert result.status == "inconclusive"
+    assert result.reason == "inputs changed"
+    assert result.observations[-1].outcome == ("unavailable" if late else "pass")
+
+
+@pytest.mark.parametrize("error", [False, True])
+@pytest.mark.parametrize("crash", [False, True])
+def test_uncertain_release_keeps_prior_evidence(
+    tmp_path: Path, error: bool, crash: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unittest.mock import patch
+
+    from simbox.errors import FabricError
+    from simbox.fabric.interop import release_simlock_lease
+
+    store = ArtifactStore(SimboxPaths(tmp_path / "home"))
+    source = tmp_path / "build"
+    source.write_bytes(b"1")
+    build = sha256(source.read_bytes()).hexdigest()
+    artifact = store.put(source).artifact_id
+    history = tuple((rev, build) for rev, _ in HISTORY[:4])
+    calls = 0
+
+    def execute(lease: SimlockLease, probe: Probe, data: bytes, deadline: float) -> Observation:
+        if crash and calls == 4:
+            raise RuntimeError("callback failed")
+        return Observation(probe, "pass" if probe.revision < history[2][0] else "fail")
+
+    def release(paths: SimboxPaths, resource: str, **kwargs: object) -> dict[str, bool]:
+        nonlocal calls
+        calls += 1
+        (lease,) = list_simlock_leases(paths)
+        assert kwargs["timeout_seconds"] == 1
+        assert kwargs["lease_id"] == lease.lease_id and kwargs["owner"] == lease.owner
+        assert release_simlock_lease(
+            paths, resource, lease_id=lease.lease_id, owner=lease.owner, prefer_builtin=True
+        )["released"]
+        if calls == 5:
+            if error:
+                raise FabricError("lost release acknowledgement")
+            lost = release_simlock_lease(
+                paths, resource, lease_id=lease.lease_id, owner=lease.owner, prefer_builtin=True
+            )
+            assert lost["released"] is False
+            return {"released": lost["released"]}
+        return {"released": True}
+
+    run = leased_runner(store, "fixture", {rev: artifact for rev, _ in history}, execute)
+    with patch("simbox.fabric.regression_worker.release_simlock_lease", release):
+        if crash:
+            with pytest.raises(RuntimeError, match="callback failed"):
+                bisect_regression(history, run=run, **PINS)
+        else:
+            result = bisect_regression(history, run=run, **PINS)
+    assert "Could not confirm regression lease release" in caplog.text
+    assert not list_simlock_leases(store.paths, include_expired=True)
+    if crash:
+        return
+    assert result.status == "range"
+    assert len(result.observations) == 8
+    assert result.observations[4].outcome == "unavailable"
+    assert result.uncertain == (history[1][0],)

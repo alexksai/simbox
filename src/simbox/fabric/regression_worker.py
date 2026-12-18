@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import subprocess
 import time
@@ -78,16 +79,24 @@ def leased_runner(
         except (FabricError, OSError, subprocess.SubprocessError):
             return unavailable
         finally:
-            released = release_simlock_lease(
-                store.paths,
-                lease.resource,
-                lease_id=lease.lease_id,
-                owner=lease.owner,
-                prefer_builtin=True,
-                timeout_seconds=1,
-            )
-            if not released["released"]:
-                raise FabricError("Regression worker lease lost during probe")
-        return observed if time.monotonic() < deadline else unavailable
+            try:
+                released = release_simlock_lease(
+                    store.paths,
+                    lease.resource,
+                    lease_id=lease.lease_id,
+                    owner=lease.owner,
+                    prefer_builtin=True,
+                    timeout_seconds=1,
+                )["released"]
+            except (FabricError, OSError):
+                released = False
+            if not released:
+                logging.getLogger(__name__).warning(
+                    "Could not confirm regression lease release for revision %s", probe.revision
+                )
+        if not released or time.monotonic() >= deadline:
+            # A discarded verdict must not conceal a change in attested inputs.
+            return Observation(observed.inputs, "unavailable")
+        return observed
 
     return run
