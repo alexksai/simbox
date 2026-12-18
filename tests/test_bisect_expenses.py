@@ -62,3 +62,104 @@ def test_incomplete_proof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault
     assert not report["ok"] and report["verified_fix_seconds"] is None
     assert report["search"]["status"] == ("exact" if fault == "bad-fix" else "inconclusive")
     assert not list(tmp_path.glob(".regression-*"))
+
+
+def test_pinned_workers(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    source = tmp_path / "input.simstate"
+    # Generate the canonical input in a separate process, outside both worker homes.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; "
+            "from scripts.bisect_expenses import prepare_checkpoint; "
+            "prepare_checkpoint(Path(sys.argv[1]), None, None)",
+            str(source),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": "src", "LC_ALL": "C"},
+        timeout=10,
+        check=True,
+    )
+    original = source.read_bytes()
+    digest = sha256(original).hexdigest()
+    reports = []
+    for worker in ("first", "second"):
+        home = tmp_path / worker
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.bisect_expenses",
+                "--checkpoint",
+                str(source),
+                "--checkpoint-sha256",
+                digest,
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "PYTHONPATH": "src", "SIMBOX_HOME": str(home), "LC_ALL": "C"},
+            capture_output=True,
+            timeout=40,
+            check=True,
+        )
+        report = json.loads(result.stdout)
+        assert report["ok"] and not list(home.iterdir())
+        observations = report["search"]["observations"] + report["fix"]
+        assert len(observations) == 10
+        assert all(obs["inputs"]["checkpoint_sha256"] == digest for obs in observations)
+        reports.append((report["search"], report["fix"]))
+    assert reports[0] == reports[1]
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing-path",
+        "missing-pin",
+        "malformed",
+        "mismatch",
+        "bundle",
+        "platform",
+        "name",
+        "queue",
+        "extra",
+        "corrupt",
+    ],
+)
+def test_reject_checkpoint_before_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from hashlib import sha256
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts import bisect_expenses as experiment
+    from simbox.errors import FabricError
+
+    source = tmp_path / "input.simstate"
+    files = {"Documents/pending.json": b"[]" if fault == "queue" else experiment.QUEUE}
+    if fault == "extra":
+        files["Documents/extra"] = b"extra"
+    experiment.create_simstate(
+        source,
+        name="other" if fault == "name" else "offline",
+        platform="ios" if fault == "platform" else "linux",
+        bundle_id="org.example.other" if fault == "bundle" else "org.simbox.expenses",
+        files_map=files,
+    )
+    if fault == "corrupt":
+        source.write_bytes(b"invalid")
+    digest = sha256(source.read_bytes()).hexdigest()
+    root = tmp_path / "worker"
+    root.mkdir()
+    with pytest.raises((ValueError, FabricError)):
+        experiment.run(
+            root,
+            checkpoint=None if fault == "missing-path" else source,
+            checkpoint_sha256={"missing-pin": None, "malformed": "bad", "mismatch": "0" * 64}.get(
+                fault, digest
+            ),
+        )
+    assert not list(root.iterdir())

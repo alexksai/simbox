@@ -87,3 +87,30 @@ Exit 1 means the evidence did not confirm it. Inspect `search.uncertain` and
 the outcomes for unavailable probes. Exit 2 indicates invalid arguments or
 an incomplete experiment. This exercises real loopback HTTP with synthetic
 migrations. It provides no device or installed-app evidence.
+
+### Replay one checkpoint on separate workers
+
+Give each worker a copy of the same archive and the SHA-256 from a trusted
+producer. Set `SIMBOX_HOME` to a separate empty directory on each worker.
+
+```bash
+PYTHONPATH=src python -m scripts.bisect_expenses \
+  --checkpoint /input/offline.simstate --checkpoint-sha256 "$EXPECTED_SHA256"
+```
+
+Supply both options or omit both. The default creates a fresh state ID each
+run. To prepare a shared input from the repository root, run this once with
+`PYTHONPATH=src` and Python's `-c` option or in a Python session.
+
+```python
+from pathlib import Path
+from scripts.bisect_expenses import prepare_checkpoint
+
+print(prepare_checkpoint(Path("offline.simstate"), None, None))
+```
+
+The worker checks the lowercase digest of the archive (up to 16 MiB), then
+verifies the manifest and payload before building any revisions. It expects
+the redacted Linux fixture named `offline` for `org.simbox.expenses` with
+only the original `Documents/pending.json` queue. A mismatch exits 2.
+Compare `search` and `fix` across workers. Elapsed times vary.

@@ -15,12 +15,12 @@ from tempfile import TemporaryDirectory
 
 from scripts.compare_expenses import EXPECTED, first_difference, read_history
 from scripts.replay_expenses import QUEUE, service, sync, upgrade
-from simbox.core.fs import atomic_write_bytes
+from simbox.core.fs import atomic_write_bytes, read_bounded_regular_bytes
 from simbox.errors import SimboxError
 from simbox.fabric.artifacts import ArtifactStore
 from simbox.fabric.regression import Observation, Probe, bisect_regression
 from simbox.fabric.regression_worker import RestoredAttempt, restored_runner
-from simbox.fabric.simstate import create_simstate
+from simbox.fabric.simstate import SimstateFixture, create_simstate, load_simstate
 from simbox.paths import SimboxPaths
 
 STEPS = ("reconnect", "retry")
@@ -34,18 +34,51 @@ ASSERTION = json.dumps(
 ).encode()
 
 
-def run(root: Path) -> dict[str, object]:
+def prepare_checkpoint(destination: Path, source: Path | None, digest: str | None) -> str:
+    if source is None and digest is None:
+        create_simstate(
+            destination,
+            name="offline",
+            platform="linux",
+            bundle_id="org.simbox.expenses",
+            files_map={"Documents/pending.json": QUEUE},
+            created_at="2026-01-01T00:00:00Z",
+        )
+        return sha256(destination.read_bytes()).hexdigest()
+    if source is None or digest is None:
+        raise ValueError("checkpoint and SHA-256 must be supplied together")
+    data = read_bounded_regular_bytes(source, 16 * 1024 * 1024)
+    if sha256(data).hexdigest() != digest:
+        raise ValueError("checkpoint SHA-256 mismatch")
+
+    # Verify the same bytes that the worker will receive, even if the source changes.
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / "input.simstate"
+        atomic_write_bytes(staged, data, mode=0o600)
+        state = load_simstate(staged)
+        expected = SimstateFixture(
+            schema_version=1,
+            state_id=state.state_id,
+            name="offline",
+            platform="linux",
+            bundle_id="org.simbox.expenses",
+            created_at=state.created_at,
+            simbox_version=state.simbox_version,
+            redacted=True,
+            member_hashes={"files/Documents/pending.json": sha256(QUEUE).hexdigest()},
+        )
+        if state != expected:
+            raise ValueError("unexpected offline expense checkpoint")
+        staged.replace(destination)
+    return digest
+
+
+def run(
+    root: Path, *, checkpoint: Path | None = None, checkpoint_sha256: str | None = None
+) -> dict[str, object]:
     start = time.monotonic()
-    checkpoint = root / "offline.simstate"
-    create_simstate(
-        checkpoint,
-        name="offline",
-        platform="linux",
-        bundle_id="org.simbox.expenses",
-        files_map={"Documents/pending.json": QUEUE},
-        created_at="2026-01-01T00:00:00Z",
-    )
-    parent = sha256(checkpoint.read_bytes()).hexdigest()
+    local = root / "offline.simstate"
+    parent = prepare_checkpoint(local, checkpoint, checkpoint_sha256)
     assertion = sha256(ASSERTION).hexdigest()
     store = ArtifactStore(SimboxPaths(root))
     artifacts = {}
@@ -97,7 +130,7 @@ def run(root: Path) -> dict[str, object]:
         return Observation(probe, "fail" if diff else "pass")
 
     runner = restored_runner(
-        store, "offline-expenses", artifacts, execute, checkpoint=checkpoint, assertion=ASSERTION
+        store, "offline-expenses", artifacts, execute, checkpoint=local, assertion=ASSERTION
     )
     search = bisect_regression(
         tuple(history[:-1]), checkpoint_sha256=parent, assertion_sha256=assertion, run=runner
@@ -115,7 +148,7 @@ def run(root: Path) -> dict[str, object]:
             row["difference"] == missing and row["last_step"] == "reconnect" for row in failures
         )
         and repairs == [Observation(fixed, "pass")] * 2
-        and sha256(checkpoint.read_bytes()).hexdigest() == parent
+        and sha256(local.read_bytes()).hexdigest() == parent
     )
     return {
         "schema_version": 1,
@@ -131,12 +164,17 @@ def run(root: Path) -> dict[str, object]:
 
 
 def main() -> int:
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--checkpoint-sha256")
+    args = parser.parse_args()
     try:
         home = SimboxPaths().home
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         with TemporaryDirectory(dir=home) as tmp:
-            report = run(Path(tmp))
+            report = run(
+                Path(tmp), checkpoint=args.checkpoint, checkpoint_sha256=args.checkpoint_sha256
+            )
     except (
         SimboxError,
         OSError,
