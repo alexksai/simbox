@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from apk_fixtures import apk_bytes, axml
@@ -54,6 +54,18 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def assert_signer_calls(signer: Mock) -> Path:
+    assert signer.call_count == 4
+    staging = Path(signer.call_args_list[0].args[0][-1]).parent
+    for index, invocation in enumerate(signer.call_args_list):
+        assert invocation.args == (
+            [sys.executable, "verify", "--verbose", "--print-certs", str(staging / f"{index}.apk")],
+        )
+        assert invocation.kwargs["timeout_seconds"] == 60
+        assert invocation.kwargs["env"]["LC_ALL"] == "C"
+    return staging
+
+
 def test_retained_comparison(tmp_path: Path, signer: Mock) -> None:
     driver = Mock(spec=AndroidDriver)
     installed: dict[str, str] = {}
@@ -90,6 +102,7 @@ def test_last_signer_blocks_all_device_access(tmp_path: Path, signer: Mock) -> N
     driver, observe = Mock(), Mock()
     with pytest.raises(FabricError, match="signer mismatch"):
         run(tmp_path, driver, observe)
+    assert_signer_calls(signer)
     assert not driver.mock_calls and not observe.mock_calls
 
 
@@ -135,6 +148,18 @@ def test_fail_closed(tmp_path: Path, signer: Mock, failure: str) -> None:
         }[failure],
     ):
         run(tmp_path, driver, observe)
-    assert driver.install_app.call_count == int(failure not in ("baseline", "history"))
-    assert driver.launch_app.call_count == int(failure not in ("baseline", "history", "install"))
+    staging = assert_signer_calls(signer)
+    names = ["stable", "broken", "fixed"]
+    expected_calls = []
+    if failure not in ("baseline", "history"):
+        names.append("stable")
+        expected_calls.append(call.install_app("stable", staging / "1.apk"))
+        if failure != "install":
+            expected_calls.append(call.launch_app("stable", PACKAGE))
+            if failure != "launch":
+                names.append("stable")
+    if failure == "drift":
+        names.append("broken")
+    assert observe.call_args_list == [call(name, PACKAGE) for name in names]
+    assert driver.mock_calls == expected_calls
     assert not list(tmp_path.glob("upgrade-*"))
