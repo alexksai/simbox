@@ -106,14 +106,31 @@ def check(runtime: str) -> dict[str, Any]:
             "15 GiB free space required",
         )
         runtimes = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
+        available = [
+            {
+                "version": str(r.get("version", "")),
+                "build": str(r.get("build", r.get("buildVersion", ""))),
+            }
+            for r in runtimes
+            if isinstance(r, dict)
+            and r.get("isAvailable") is True
+            and isinstance(r.get("version"), str)
+        ]
+        report["available_runtimes"] = sorted(available, key=lambda r: (r["version"], r["build"]))
         matches = [
             r
             for r in runtimes
-            if r["identifier"] == RUNTIME_ID
-            and r["version"] == runtime
-            and r["isAvailable"] is True
+            if isinstance(r, dict)
+            and r.get("identifier") == RUNTIME_ID
+            and r.get("version") == runtime
+            and r.get("isAvailable") is True
         ]
         require(len(matches) == 1, "matching runtime unavailable or ambiguous")
+        selected = matches[0]
+        report["selected_runtime"] = {
+            "version": runtime,
+            "build": str(selected.get("build", selected.get("buildVersion", ""))),
+        }
         types = json.loads(sim("list", "devicetypes", "-j"))["devicetypes"]
         require(any(t["identifier"] == DEVICE for t in types), "iPhone 18 Pro unavailable")
         report["ok"] = True

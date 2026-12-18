@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,44 @@ from uuid import uuid4
 
 from preflight import EXPECTED_RUNTIME, Rejected, check, home, require
 
+SUMMARY_FIELDS = {
+    "ok",
+    "live_claim",
+    "side_effects",
+    "stage",
+    "error",
+    "target",
+    "utc",
+    "revision",
+    "runtime",
+    "expected_runtime",
+    "selected_runtime",
+    "available_runtimes",
+    "cleanup",
+    "duration_seconds",
+    "xctest",
+    "retention",
+    "failure_stage",
+    "expected",
+    "observed",
+    "pending",
+    "attempts",
+    "missing_tools",
+}
+
+
+def summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Return the small allowlisted report safe for stdout."""
+    result: dict[str, Any] = {}
+    for key in SUMMARY_FIELDS:
+        value = report.get(key)
+        if value is not None:
+            result[key] = value
+    return result
+
 
 def emit(report: dict[str, Any]) -> int:
-    sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
+    sys.stdout.write(json.dumps(summary(report), sort_keys=True) + "\n")
     return 0 if report["ok"] else 1
 
 
@@ -54,6 +90,7 @@ def main() -> int:
     from simbox.core.fs import atomic_write_json
     from simbox.errors import SimboxError
 
+    started = time.monotonic()
     try:
         output = (args.output or home() / "apple-expenses-receipts").resolve()
         require(output.is_relative_to(home()), "output outside SIMBOX_HOME")
@@ -66,6 +103,7 @@ def main() -> int:
                 Experiment(Path(work), report).run()
         except Rejected as exc:
             report["error"] = str(exc)
+            report["failure_stage"] = report.get("stage", "unknown")
         except (
             OSError,
             ValueError,
@@ -77,8 +115,10 @@ def main() -> int:
             KeyboardInterrupt,
         ) as exc:
             report["error"] = type(exc).__name__
+            report["failure_stage"] = report.get("stage", "unknown")
         else:
             report.update(stage="complete", ok=True, live_claim=True)
+        report["duration_seconds"] = round(time.monotonic() - started, 3)
         atomic_write_json(receipt, report, mode=0o600)
     except (OSError, Rejected, SimboxError):
         report.update(ok=False, live_claim=False, error="private receipt unavailable")

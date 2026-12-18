@@ -22,6 +22,9 @@ python3 examples/apple-expenses/runner.py --offline --runtime 27.2
 This queries the host, Git, developer tools and installed inventory. It creates
 no simulator or receipt. A zero exit means ready for an attempt. A mismatched
 runtime, including 27.3, blocks execution. No software is downloaded.
+When the requested runtime is unavailable, the bounded diagnostic lists only
+available iOS version and build values. It never prints simulator identifiers,
+profiles or raw tool output.
 
 ## Approve one run
 
@@ -70,8 +73,9 @@ expectations, including reproduction of the broken retention result. Exit 1
 means unavailable or failed. Exit 2 indicates invalid arguments. After
 readiness and approval, private mode-0600 JSON receipts under
 `$SIMBOX_HOME/apple-expenses-receipts` record the checkout, build and frame
-hashes, synthetic observations, test counts, stage and cleanup. Review before
-sharing. An unavailable host might return only the following stdout fields
+hashes, synthetic observations, test counts, stage, failure stage and cleanup.
+Stdout is a concise allowlisted summary and excludes device IDs, profiles and
+raw observations. Review the private receipt before sharing. An unavailable host might return only the following stdout fields
 among its diagnostics.
 
 ```json
