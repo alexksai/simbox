@@ -371,3 +371,98 @@ Broker receipts and worker journals have no automatic deletion in v1.
 Run `pytest -q tests/test_deploy_mesh_server.py -k ScopedHandoff` for the
 offline contract. Credential distribution and independent
 two-host verification remain separate integration work.
+
+## Opt in to one reconstructed expenses fork (request v2)
+
+This Linux loopback example uses the installed Python operator API, a
+dedicated paired node and an outbound worker process. The counter panel,
+reviewer and default worker remain v1-only. The mesh transport and ordinary
+lease jobs stay unchanged. A completed fork proves local extraction of the
+normalized files. It cannot establish that a reply was lost, change a
+permission, restore Android or verify a repair.
+
+Install the same reviewed wheel in both environments. Use the
+[private transfer inputs](expense-transfer.md) through the producer step
+only. In the producer's 0700 directory run once
+
+```bash
+umask 077
+python -I -m simbox.examples.expenses.transfer produce
+```
+
+Independently provision each operator's approved `inventory.json`, `version`
+and `approved.sha256` as single-link 0600 files. Keep the worker directory
+separate and empty except for its local approvals. Never derive approvals
+from a supplied bundle or received archive. Keep the raw observations and
+their capture hashes on the producer. The archive binds the installed
+version and canonical bytes, so incompatible builds can refuse the transfer.
+
+In the local broker process use the producer directory as the working
+directory. Start the authenticated loopback server before this call. Use a
+fresh dedicated pairing from that broker, with no session yet. The installed
+operator function validates the approved checkpoint, establishes the session
+and approves one operation. Here `worker` is the trusted, absolute worker
+directory and `endpoint` is a short private Unix socket path. Use exclusive
+access to both directories and provision the new bundle only once.
+
+```python
+from simbox.core.fs import atomic_write_bytes
+from simbox.deploy.private_handoff import serve_private_handoff
+from simbox.examples.expenses.mesh import approve_checkpoint
+from simbox.fabric.handoff import digest
+
+origin = f"http://127.0.0.1:{server.server_port}"
+grant, bundle = approve_checkpoint(server.mesh, origin, node, pair["key"])
+request = grant.request
+private = serve_private_handoff(endpoint, server.mesh, request)
+atomic_write_bytes(worker / "worker.json", bundle, mode=0o600)
+pins = origin, request["op_id"], request["request_digest"], digest(bundle)
+```
+
+Keep the server and socket alive. Supply the four nonsecret worker pins
+through a trusted channel. Keep the enrollment key and worker credential
+inside private provisioning. Give each caller only the role needed for
+their action. The local socket checks the UID and the broker checks the
+role. Everyone with access to this UID must be trusted.
+
+In the operator environment use the socket and operation ID from the operator.
+The input files below represent individually provisioned role secrets.
+
+```bash
+simbox mesh handoff discover
+simbox mesh handoff dry-run --expenses --socket "$socket" --op-id "$op" < fork
+simbox mesh handoff fork --expenses --socket "$socket" --op-id "$op" < fork
+```
+
+Run the following in the worker directory for each queued phase, including
+cleanup. Reuse the same directory and pins on a lost acknowledgement.
+
+```bash
+python -I -m simbox.examples.handoff_worker --expenses "$origin" "$op" "$request_sha256" "$bundle_sha256"
+```
+
+The v2 digest covers the v1 scope fields plus a closed descriptor containing
+the inventory and the fixed coffee profile with its inventory hash. The
+worker checks that descriptor and the archive digest against local policy
+before polling. The broker requires the profile on every poll. Both ends
+rebuild the approved archive before accepting its contents. The worker
+verifies all three child file hashes and retains a read-only parent under
+the operation's private expenses home. Any local consumer must take the
+same exclusive flock on the operation directory and finish before cleanup.
+Edit only the child files in place. New entries, replaced inodes and symlinks
+require local reconciliation.
+
+```bash
+simbox mesh handoff events --expenses --socket "$socket" --op-id "$op" --after 0 < view
+# After a terminal fork, queue cleanup and run the worker again.
+simbox mesh handoff cleanup --expenses --socket "$socket" --op-id "$op" < control
+```
+
+Resume from the returned cursor and replace history from the snapshot on
+a gap. Verify cleanup completed before the ten-minute approval expires.
+Only the operator calls `server.mesh.handoff(request, grant.control, "revoke")`.
+Close `private` and retire the worker bundle and pairing. A receipt records
+the previous outcome. It never recreates a missing child. Preserve both
+journals and inspect any uncertain, cancelled or fenced operation locally.
+Revocation cannot remove bytes already delivered. This exercise provides
+no remote reviewer authentication or cross-host evidence.

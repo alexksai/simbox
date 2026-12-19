@@ -438,6 +438,8 @@ class SimboxDeployServer(http.server.ThreadingHTTPServer):
         if not self.auth.enabled or self.mesh is None or self.browser_handoff is not None:
             raise HostCheckError("Browser handoff requires an unbound authenticated broker")
         approved = validate_request(request)
+        if approved["version"] != 1:
+            raise HostCheckError("Browser handoff supports only the counter")
         self.mesh.inspect_handoff(approved)
         private = serve_private_handoff(endpoint, self.mesh, approved)
         self.browser_handoff = (private, approved["op_id"])

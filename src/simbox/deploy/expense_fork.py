@@ -1,0 +1,154 @@
+"""Fixed file effects under the mesh worker's exclusive operation lock."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import Any
+
+from simbox.core.fs import fsync_dir_strict, read_bounded_regular_bytes, try_rename_noreplace
+from simbox.fabric.expense_handoff import PACKAGE, ExpenseApproval, verified_expenses
+from simbox.fabric.handoff import digest, reject, validate_request
+from simbox.fabric.simstate import load_simstate
+from simbox.fabric.state_fork import fork_simstate
+from simbox.paths import SimboxPaths
+
+_DOCUMENTS: dict[str, dict[str, Any]] = {
+    "expenses.json": {},
+    "expenses.xml": {},
+    "permission.json": {},
+}
+_TREE = {
+    "parent.simstate": {},
+    "state-forks": {
+        "coffee": {"fork.json": {}, "state.json": {}, "files": {"Documents": _DOCUMENTS}}
+    },
+}
+
+
+def _walk(
+    fd: int,
+    tree: dict[str, Any],
+    records: dict[str, list[int]],
+    *,
+    publish: bool = False,
+    remove: bool = False,
+    prefix: str = "",
+) -> None:
+    if set(os.listdir(fd)) != tree.keys():
+        reject("unexpected_fork_entry")
+    for name, children in tree.items():
+        key = prefix + name
+        before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not (stat.S_ISDIR(before.st_mode) if children else stat.S_ISREG(before.st_mode)):
+            reject("unsafe_fork")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        child = os.open(name, flags | (os.O_DIRECTORY if children else 0), dir_fd=fd)
+        try:
+            info = os.fstat(child)
+            if (
+                not os.path.samestat(before, info)
+                or info.st_uid != os.geteuid()
+                or (not children and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))
+            ):
+                reject("unsafe_fork")
+            identity = [info.st_dev, info.st_ino]
+            if remove:
+                if records.get(key) != identity:
+                    reject("fork_replaced")
+            else:
+                records[key] = identity
+            if children:
+                _walk(child, children, records, publish=publish, remove=remove, prefix=key + "/")
+            if remove:
+                if not os.path.samestat(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    reject("fork_replaced")
+                if children:
+                    os.rmdir(name, dir_fd=fd)
+                else:
+                    os.unlink(name, dir_fd=fd)
+            elif publish:
+                os.fchmod(
+                    child, 0o700 if children else (0o400 if name == "parent.simstate" else 0o600)
+                )
+                os.fsync(child)
+        finally:
+            os.close(child)
+    os.fsync(fd)
+
+
+def create_expense_fork(
+    workspace: Path, seed: bytes, approval: ExpenseApproval
+) -> dict[str, list[int]]:
+    slot = workspace / "expenses"
+    slot.mkdir(mode=0o700)
+    fsync_dir_strict(workspace)
+    paths = SimboxPaths(home=slot)
+    parent = slot / "parent.simstate"
+    with verified_expenses(
+        paths, seed, expected=approval.identity, expected_sha256=approval.archive_sha256
+    ) as staged:
+        if try_rename_noreplace(staged, parent) is not True:
+            reject("parent_unavailable")
+    fsync_dir_strict(slot)
+    fork = fork_simstate(
+        paths,
+        parent,
+        name="coffee",
+        parent_sha256=approval.archive_sha256,
+        expected_bundle_id=PACKAGE,
+        expected_platform="android",
+    )
+    fixture = load_simstate(parent)
+    if (
+        digest(read_bounded_regular_bytes(parent, 16384)) != approval.archive_sha256
+        or fixture.state_id != fork.parent_state_id
+    ):
+        reject("parent_mismatch")
+    for name in _DOCUMENTS:
+        member = "files/Documents/" + name
+        if digest(
+            read_bounded_regular_bytes(fork.workspace / member, 4096)
+        ) != fixture.member_hashes.get(member):
+            reject("child_mismatch")
+    fd = os.open(slot, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        records = {"": [info.st_dev, info.st_ino]}
+        _walk(fd, _TREE, records, publish=True)
+        return records
+    finally:
+        os.close(fd)
+
+
+def cleanup_expense_fork(workspace: Path, lock: int, request: dict[str, Any]) -> None:
+    try:
+        saved = json.loads(read_bounded_regular_bytes(workspace / "fork.json", 8192))
+    except FileNotFoundError:
+        reject("unknown_fork")
+    if (
+        not isinstance(saved, dict)
+        or validate_request(saved.get("request")) != request
+        or saved.get("phase") != "fork"
+        or saved.get("result") != "completed"
+        or not isinstance(saved.get("owned"), dict)
+    ):
+        reject("unknown_fork")
+    fd = os.open("expenses", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
+    try:
+        info = os.fstat(fd)
+        current = {"": [info.st_dev, info.st_ino]}
+        if current[""] != saved["owned"].get(""):
+            reject("fork_replaced")
+        _walk(fd, _TREE, current)
+        if current != saved["owned"]:
+            reject("fork_replaced")
+        _walk(fd, _TREE, current, remove=True)
+        if not os.path.samestat(info, os.stat("expenses", dir_fd=lock, follow_symlinks=False)):
+            reject("fork_replaced")
+        os.rmdir("expenses", dir_fd=lock)
+        os.fsync(lock)
+    finally:
+        os.close(fd)
