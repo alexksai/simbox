@@ -1,4 +1,4 @@
-"""Local operator API for a dedicated, already paired loopback worker."""
+"""Local operator API for a dedicated, already paired worker."""
 
 from __future__ import annotations
 
@@ -13,12 +13,23 @@ from simbox.fabric.mesh_protocol import MESH_PROTOCOL_VERSION, normalize_console
 
 
 def approve_checkpoint(
-    broker: MeshBroker, origin: str, node_id: str, key: str, *, ttl: int = 600
+    broker: MeshBroker,
+    origin: str,
+    node_id: str,
+    key: str,
+    *,
+    ttl: int = 600,
+    approved_https_origin: str | None = None,
 ) -> tuple[HandoffGrant, bytes]:
     """Read fixed private inputs, establish one session and return a sensitive worker bundle."""
-    approval, seed = approved_checkpoint()
-    if normalize_console_origin(origin) != origin or not origin.startswith("http://127.0.0.1:"):
+    if normalize_console_origin(origin) != origin:
         reject("invalid_origin")
+    if approved_https_origin is None:
+        if not origin.startswith("http://127.0.0.1:"):
+            reject("invalid_origin")
+    elif not origin.startswith("https://") or origin != approved_https_origin:
+        reject("invalid_origin")
+    approval, seed = approved_checkpoint()
     session = dict(protocol_version=MESH_PROTOCOL_VERSION, session_id=secrets.token_hex(16))
     established = mesh_exchange(origin, "poll", key, dict(session, action="establish"))
     if established.get("node_id") != node_id:
