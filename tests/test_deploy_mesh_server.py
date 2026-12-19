@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import http.client
 import json
@@ -65,6 +66,7 @@ from simbox.fabric.models import (
 )
 from simbox.fabric.protocol import merge_labels, utc_now_iso
 from simbox.fabric.router import PolicyRouter
+from simbox.fabric.simstate import create_simstate, load_simstate
 from simbox.paths import SimboxPaths
 
 
@@ -1064,6 +1066,44 @@ class TestScopedHandoff:
 
     def cleanup(self) -> None:
         self.broker.handoff(self.req, self.a.control, "cleanup")
+
+    def test_counter_identity_across_versions(self) -> None:
+        nightly = "0.1.7.dev20261219010101+g" + "a" * 40
+        with patch("simbox.fabric.simstate.get_version", return_value="0.1.5"):
+            original = synthetic_seed(self.home)
+        with patch("simbox.fabric.simstate.get_version", return_value="0.1.6"):
+            assert synthetic_seed(self.home) == original
+            ordinary = self.home / "ordinary.simstate"
+            create_simstate(
+                ordinary, name="Counter", bundle_id="org.simbox.counter", state_id="counter-v1"
+            )
+            assert load_simstate(ordinary).simbox_version == "0.1.6"
+            grant = self.approve("cross-version")
+            assert grant.request["artifact_id"] == (
+                "745eb37c0054d5ff3745ce31d5168ea450817bddfb9dbacb929bb5660301ce4a"
+            )
+            self.broker.handoff(grant.request, grant.fork, "fork")
+        with patch("simbox.fabric.simstate.get_version", return_value=nightly):
+            assert synthetic_seed(self.home) == original
+            assert self.worker(grant)["result"] == "completed"
+            (fork,) = self.home.rglob("fork.simstate")
+            assert fork.read_bytes() == original
+
+    def test_worker_rejects_tampered_seed(self) -> None:
+        self.submit()
+
+        def tamper(*args: Any, **kwargs: Any) -> Any:
+            response = mesh_exchange(*args, **kwargs)
+            if "seed" in response:
+                response["seed"] = base64.b64encode(self.seed + b"x").decode("ascii")
+            return response
+
+        with (
+            patch("simbox.deploy.mesh_worker.mesh_exchange", tamper),
+            pytest.raises(MeshOperationError, match="invalid_seed"),
+        ):
+            self.worker()
+        assert not list(self.home.rglob("fork.simstate"))
 
     def test_scope_and_dry_run(self) -> None:
         before = {p: p.stat().st_mtime_ns for p in self.broker.mesh_dir.iterdir()}

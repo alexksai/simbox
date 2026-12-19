@@ -6,6 +6,12 @@ outbound mesh poll connection. This backend has loopback evidence only. It
 does not restore a device, run a command, issue a browser session or expose a
 new operator HTTP endpoint.
 
+Both peers require the exact original counter archive. Its manifest records
+`0.1.5` as part of the v1 fixture, regardless of the installed Simbox version.
+The worker checks both the approved SHA-256 and byte equality with its own
+counter. A different archive needs a new protocol version. Ordinary state
+archives continue to record the installed version.
+
 ## Operator and client boundary
 
 Use separate private broker and worker homes. Establish a mesh session first.

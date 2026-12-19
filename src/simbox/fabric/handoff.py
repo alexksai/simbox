@@ -13,7 +13,7 @@ from typing import Any, NoReturn
 
 from simbox.core.fs import read_bounded_regular_bytes
 from simbox.fabric.mesh_protocol import MeshOperationError
-from simbox.fabric.simstate import create_simstate, load_simstate
+from simbox.fabric.simstate import create_handoff_counter_v1, load_simstate
 
 
 @dataclass(frozen=True)
@@ -32,14 +32,7 @@ def reject(code: str) -> NoReturn:
 def synthetic_seed(home: Path) -> bytes:
     with tempfile.TemporaryDirectory(dir=home) as directory:
         path = Path(directory) / "counter.simstate"
-        create_simstate(
-            path,
-            name="Counter",
-            bundle_id="org.simbox.counter",
-            files_map={"Documents/count.txt": b"7"},
-            state_id="counter-v1",
-            created_at="2026-01-01T00:00:00Z",
-        )
+        create_handoff_counter_v1(path)
         load_simstate(path)
         return read_bounded_regular_bytes(path, 16384)
 
