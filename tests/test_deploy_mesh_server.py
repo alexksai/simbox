@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import http.client
 import json
@@ -13,6 +14,7 @@ import threading
 import time
 import zlib
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -36,18 +38,20 @@ from simbox.deploy import (
     select_local_worker_driver,
     serve_mesh_worker,
 )
-from simbox.deploy.mesh_worker import worker_credential_path
+from simbox.deploy.mesh_worker import mesh_exchange, run_handoff_once, worker_credential_path
 from simbox.errors import FabricError
 from simbox.fabric.drivers.remote_mesh import (
     RemoteMeshClient,
     RemoteMeshDriver,
     collect_remote_mesh_manifests,
 )
+from simbox.fabric.handoff import HandoffGrant, request_digest, synthetic_seed
 from simbox.fabric.mesh_protocol import (
     MAX_MESH_BODY_BYTES,
     MAX_PENDING_JOBS_PER_NODE,
     MESH_PROTOCOL_VERSION,
     MeshJobRequest,
+    MeshOperationError,
 )
 from simbox.fabric.models import (
     BackendKind,
@@ -62,6 +66,7 @@ from simbox.fabric.models import (
 )
 from simbox.fabric.protocol import merge_labels, utc_now_iso
 from simbox.fabric.router import PolicyRouter
+from simbox.fabric.simstate import create_simstate, load_simstate
 from simbox.paths import SimboxPaths
 
 
@@ -1009,3 +1014,373 @@ def test_dropped_pair_reply_recoverable_with_same_pair_attempt_id_only(tmp_path:
             headers={"Authorization": f"Mesh {join_code}"},
         )
         assert st_after == 401
+
+
+class TestScopedHandoff:
+    @pytest.fixture(autouse=True)
+    def setup_handoff(self, tmp_path: Path) -> Iterator[None]:
+        self.home = tmp_path / "outbound"
+        self.home.mkdir()
+        self.seed = synthetic_seed(self.home)
+        with _live_deploy_server(tmp_path, auth_token="a" * 32) as (server, self.origin):
+            assert server.mesh
+            self.broker = server.mesh
+            self.node = "linux-test"
+            manifest = _FakeMacNativeDriver().probe_capabilities(node_id=self.node)
+            pair = self.broker.pair(
+                self.broker.issue_join_code(node_id=self.node)["code"],
+                dict(protocol_version=MESH_PROTOCOL_VERSION, manifest=manifest.to_dict()),
+            )
+            assert pair
+            self.key = pair["key"]
+            self.session: dict[str, Any] = dict(
+                protocol_version=MESH_PROTOCOL_VERSION, session_id="session-handoff"
+            )
+            est = mesh_exchange(
+                self.origin, "poll", self.key, dict(self.session, action="establish")
+            )
+            self.session["lease_generation"] = est["lease_generation"]
+            self.a = self.approve("one")
+            self.req = self.a.request
+            self.poll = dict(
+                self.session, action="handoff", request=self.req, credential=self.a.worker
+            )
+            yield
+
+    def approve(self, name: str) -> HandoffGrant:
+        return self.broker.approve_handoff(
+            self.node, name, "target-" + name, "a" * 40, self.seed, ttl=60
+        )
+
+    def worker(self, grant: HandoffGrant | None = None) -> dict[str, Any]:
+        grant = grant or self.a
+        return run_handoff_once(
+            self.home, self.origin, self.key, self.session, grant.request, grant.worker
+        )
+
+    def status(self, after: int = 0) -> dict[str, Any]:
+        return self.broker.handoff(self.req, self.a.view, "events", after=after)
+
+    def submit(self) -> None:
+        assert self.broker.handoff(self.req, self.a.fork, "fork")["state"] == "queued"
+
+    def cleanup(self) -> None:
+        self.broker.handoff(self.req, self.a.control, "cleanup")
+
+    def test_counter_identity_across_versions(self) -> None:
+        nightly = "0.1.7.dev1797627805+g" + "a" * 40
+        with patch("simbox.fabric.simstate.get_version", return_value="0.1.5"):
+            original = synthetic_seed(self.home)
+        with patch("simbox.fabric.simstate.get_version", return_value="0.1.6"):
+            assert synthetic_seed(self.home) == original
+            ordinary = self.home / "ordinary.simstate"
+            create_simstate(
+                ordinary, name="Counter", bundle_id="org.simbox.counter", state_id="counter-v1"
+            )
+            assert load_simstate(ordinary).simbox_version == "0.1.6"
+            grant = self.approve("cross-version")
+            assert grant.request["artifact_id"] == (
+                "745eb37c0054d5ff3745ce31d5168ea450817bddfb9dbacb929bb5660301ce4a"
+            )
+            self.broker.handoff(grant.request, grant.fork, "fork")
+        with patch("simbox.fabric.simstate.get_version", return_value=nightly):
+            nightly_state = self.home / "nightly.simstate"
+            create_simstate(nightly_state, name="Counter", bundle_id="org.simbox.counter")
+            assert load_simstate(nightly_state).simbox_version == nightly
+            assert synthetic_seed(self.home) == original
+            assert self.worker(grant)["result"] == "completed"
+            (fork,) = self.home.rglob("fork.simstate")
+            assert fork.read_bytes() == original
+
+    def test_worker_rejects_tampered_seed(self) -> None:
+        self.submit()
+
+        def tamper(*args: Any, **kwargs: Any) -> Any:
+            response = mesh_exchange(*args, **kwargs)
+            if "seed" in response:
+                response["seed"] = base64.b64encode(self.seed + b"x").decode("ascii")
+            return response
+
+        with (
+            patch("simbox.deploy.mesh_worker.mesh_exchange", tamper),
+            pytest.raises(MeshOperationError, match="invalid_seed"),
+        ):
+            self.worker()
+        assert not list(self.home.rglob("fork.simstate"))
+
+    def test_scope_and_dry_run(self) -> None:
+        before = {p: p.stat().st_mtime_ns for p in self.broker.mesh_dir.iterdir()}
+        assert self.broker.handoff(self.req, self.a.fork, "dry_run")["state"] == "approved"
+        assert before == {p: p.stat().st_mtime_ns for p in self.broker.mesh_dir.iterdir()}
+        for field in (
+            "target_id",
+            "project_id",
+            "source_rev",
+            "artifact_id",
+            "request_digest",
+            "version",
+            "extra",
+        ):
+            with pytest.raises(MeshOperationError) as error:
+                self.broker.handoff({**self.req, field: "wrong"}, self.a.fork, "fork")
+            if field in ("target_id", "project_id"):
+                assert error.value.code == field.removesuffix("_id") + "_mismatch"
+        changed = dict(self.req, source_rev="b" * 40)
+        del changed["request_digest"]
+        changed["request_digest"] = request_digest(changed)
+        with pytest.raises(MeshOperationError, match="request_mismatch"):
+            self.broker.handoff(changed, self.a.fork, "fork")
+        for token in (self.key, self.a.view, self.a.control):
+            with pytest.raises(MeshOperationError):
+                self.broker.handoff(self.req, token, "fork")
+        with pytest.raises(MeshOperationError):
+            self.broker.approve_handoff(
+                self.node, "one", "target-one", "a" * 40, self.seed + b"x", ttl=60
+            )
+        assert self.status()["cursor"] == 0
+        self.submit()
+        self.submit()
+        assert self.status()["cursor"] == 1
+
+    def test_expiry(self) -> None:
+        self.submit()
+        with (
+            patch("simbox.deploy.handoff.time.time", return_value=self.req["expires_at"]),
+            pytest.raises(MeshOperationError),
+        ):
+            self.broker.poll(self.key, self.poll)
+        assert self.broker.inspect_handoff(self.req)["state"] == "cancelled"
+
+    def test_superseded(self) -> None:
+        self.submit()
+        self.broker.poll(
+            self.key,
+            dict(
+                protocol_version=MESH_PROTOCOL_VERSION,
+                action="establish",
+                session_id="new-handoff-session",
+                expected_generation=self.session["lease_generation"],
+            ),
+        )
+        with pytest.raises(MeshOperationError):
+            self.broker.poll(self.key, self.poll)
+        assert self.broker.inspect_handoff(self.req)["revoked"]
+
+    def test_cancel(self) -> None:
+        self.submit()
+        assert self.broker.handoff(self.req, self.a.control, "cancel")["state"] == "cancelled"
+        assert self.worker()["phase"] is None
+        assert not list(self.home.rglob("fork.simstate"))
+
+    def test_rejected_scope_credentials_and_fence_leave_worker_tree_unchanged(self) -> None:
+        def tree() -> set[str]:
+            return {path.relative_to(self.home).as_posix() for path in self.home.rglob("*")}
+
+        before = tree()
+        for field in ("project_id", "target_id"):
+            changed = {**self.req, field: "unapproved"}
+            del changed["request_digest"]
+            changed["request_digest"] = request_digest(changed)
+            with pytest.raises(MeshOperationError) as error:
+                run_handoff_once(
+                    self.home, self.origin, self.key, self.session, changed, self.a.worker
+                )
+            assert error.value.code == field.removesuffix("_id") + "_mismatch"
+            assert tree() == before
+
+        with pytest.raises(MeshOperationError):
+            run_handoff_once(self.home, self.origin, self.key, self.session, self.req, "invalid")
+        assert tree() == before
+
+        self.submit()
+        self.broker.handoff(self.req, self.a.control, "revoke")
+        with pytest.raises(MeshOperationError):
+            self.worker()
+        assert tree() == before
+
+    def test_competing_poll_cannot_overtake_first_dispatch(self) -> None:
+        self.submit()
+        attempted = False
+
+        def compete(*args: Any, **kwargs: Any) -> Any:
+            nonlocal attempted
+            response = mesh_exchange(*args, **kwargs)
+            if not attempted and response.get("phase") == "fork":
+                attempted = True
+                with pytest.raises(BlockingIOError):
+                    self.worker()
+            return response
+
+        with patch("simbox.deploy.mesh_worker.mesh_exchange", compete):
+            assert self.worker()["result"] == "completed"
+        assert attempted and self.status()["state"] == "completed"
+        (copy,) = self.home.rglob("fork.simstate")
+        assert copy.read_bytes() == self.seed
+
+    def test_revoke_grant(self) -> None:
+        self.submit()
+        self.broker.handoff(self.req, self.a.control, "revoke")
+        with pytest.raises(MeshOperationError):
+            self.broker.poll(self.key, self.poll)
+        assert self.broker.authenticate_worker(self.key) == self.node
+
+    def test_missing_journal(self) -> None:
+        self.submit()
+        assert self.broker.poll(self.key, self.poll)
+        assert self.worker()["result"] == "uncertain"
+        assert not list(self.home.rglob("fork.simstate"))
+
+    def test_revoke_node(self) -> None:
+        self.submit()
+        assert self.broker.poll(self.key, self.poll)
+        assert self.broker.revoke_node(self.node)
+        assert self.broker.poll(self.key, self.poll) is None
+        assert self.broker.poll(self.key, dict(self.poll, phase="fork", result="completed")) is None
+        assert self.broker.inspect_handoff(self.req)["state"] == "uncertain"
+        with pytest.raises(MeshOperationError):
+            self.status()
+
+    def test_isolation(self) -> None:
+        self.submit()
+        b = self.approve("two")
+        self.broker.handoff(b.request, b.fork, "fork")
+        for action, token in [("events", self.a.view), ("cleanup", self.a.control)]:
+            with pytest.raises(MeshOperationError):
+                self.broker.handoff(b.request, token, action)
+        with pytest.raises(MeshOperationError):
+            self.broker.poll(self.key, dict(self.poll, request=b.request))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [self.a, b]))
+        assert [r["request"] for r in results] == [self.req, b.request]
+        assert len(list(self.home.rglob("fork.simstate"))) == 2
+        self.cleanup()
+        self.worker()
+        (other,) = self.home.rglob("fork.simstate")
+        assert b.request["op_id"] in other.parts and other.read_bytes() == self.seed
+        assert all(e["request"] == self.req for e in self.status(3)["events"])
+
+    @pytest.mark.parametrize("phase", ["fork", "cleanup"])
+    @pytest.mark.parametrize("retry", ["duplicate", "poll", "preflight"])
+    def test_replay_requires_durable_receipt(self, phase: str, retry: str) -> None:
+        self.submit()
+        if phase == "cleanup":
+            self.worker()
+            self.cleanup()
+        dispatch = self.broker.poll(self.key, self.poll)
+        assert dispatch and dispatch["phase"] == phase
+        completion = dict(self.poll, phase=phase, result="completed")
+        replay = self.poll.copy()
+        if retry == "duplicate":
+            replay = completion
+        elif retry == "preflight":
+            replay["preflight"] = True
+
+        path = self.broker.mesh_dir / (self.req["op_id"] + ".json")
+
+        def fail_sync(directory: Path) -> None:
+            assert directory == path.parent
+            raise OSError("sync failed")
+
+        # The file replacement is visible even if the directory sync fails.
+        with (
+            patch("simbox.core.fs.fsync_dir"),
+            patch("simbox.deploy.handoff.fsync_dir_strict", side_effect=fail_sync),
+        ):
+            with pytest.raises(OSError, match="sync failed"):
+                self.broker.poll(self.key, completion)
+            before = json.loads(path.read_bytes())
+            assert before["state" if phase == "fork" else "cleanup"] == "completed"
+            with pytest.raises(OSError, match="sync failed"):
+                self.broker.poll(self.key, replay)
+
+        response = self.broker.poll(self.key, replay)
+        assert response
+        receipt = response if retry == "duplicate" else response["receipt"]
+        assert receipt["phase"] == phase and receipt["result"] == "completed"
+        assert json.loads(path.read_bytes()) == before
+
+    def test_lost_completion(self) -> None:
+        self.submit()
+
+        def drop(*args: Any, **kwargs: Any) -> Any:
+            if "result" in args[3]:
+                raise TimeoutError
+            return mesh_exchange(*args, **kwargs)
+
+        with patch("simbox.deploy.mesh_worker.mesh_exchange", drop), pytest.raises(TimeoutError):
+            self.worker()
+        (path,) = self.home.rglob("fork.simstate")
+        inode = path.stat().st_ino
+        assert self.worker()["result"] == "completed"
+        assert path.stat().st_ino == inode
+
+    def test_interrupted_setup_and_cleanup(self) -> None:
+        self.submit()
+        with (
+            patch("simbox.deploy.mesh_worker._execute_handoff", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            self.worker()
+        self.worker()
+        for _ in range(2):
+            self.cleanup()
+            self.worker()
+        result = self.status()
+        assert result["gap"] and result["cleanup"] == "completed"
+        assert result["state"] == "uncertain" and result["cursor"] == 6
+
+    def test_resume(self) -> None:
+        self.submit()
+        self.worker()
+        self.broker.close()
+        self.broker = MeshBroker(self.broker.home)
+        try:
+            result = self.status(1)
+            assert [e["cursor"] for e in result["events"]] == [2, 3]
+            assert self.status(1) == result
+            assert all(
+                token not in json.dumps(result)
+                for token in (self.key, self.a.worker, self.a.view, self.a.control, self.a.fork)
+            )
+            for cursor in (-1, True, 4):
+                with pytest.raises(MeshOperationError):
+                    self.status(cursor)
+        finally:
+            self.broker.close()
+
+    def test_cleanup_failure(self) -> None:
+        self.submit()
+        self.worker()
+        self.cleanup()
+        with patch("simbox.deploy.mesh_worker._execute_handoff", side_effect=OSError):
+            self.worker()
+        assert self.status()["cleanup"] == "uncertain" and self.status()["state"] == "completed"
+
+    def test_lost_cleanup_ack(self) -> None:
+        self.submit()
+        self.worker()
+        self.cleanup()
+
+        def lose_response(*args: Any, **kwargs: Any) -> Any:
+            response = mesh_exchange(*args, **kwargs)
+            if "result" in args[3]:
+                raise TimeoutError
+            return response
+
+        with (
+            patch("simbox.deploy.mesh_worker.mesh_exchange", lose_response),
+            pytest.raises(TimeoutError),
+        ):
+            self.worker()
+        assert self.worker()["receipt"] == dict(phase="cleanup", result="completed")
+        assert not list(self.home.rglob("fork.simstate"))
+
+    def test_unavailable_seed(self) -> None:
+        path = self.broker.mesh_dir / (self.req["op_id"] + ".json")
+        record = json.loads(path.read_bytes())
+        record["seed"] = ""
+        path.write_text(json.dumps(record))
+        for action in ("dry_run", "fork"):
+            with pytest.raises(MeshOperationError, match="unavailable_seed"):
+                self.broker.handoff(self.req, self.a.fork, action)
+        assert self.status()["cursor"] == 0
