@@ -196,6 +196,8 @@ def exercise(
         wait(False)
         stage = "reboot"
         require_idle("before reboot")
+        # The next boot has no freezer writes and can have a different scope.
+        pin = None
         boot()
     except BaseException:
         sys.stderr.write(f"Lifecycle failed during {stage}\n")
@@ -212,6 +214,10 @@ def exercise(
             cleanup_stage = "stop and verification"
             row = inventory()
             if row.state.lower() not in {"stopped", "shutdown", "off"} or row.processes:
+                if pin is not None:
+                    cleanup_stage = "thaw observation"
+                    observe(pin, False)
+                    cleanup_stage = "stop and verification"
                 native.stop_device(NAME, timeout=60)
             wait(False)
             check(not turbo.list_frozen_devices(strict=True), "Freeze state remains")

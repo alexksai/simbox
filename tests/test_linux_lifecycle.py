@@ -16,6 +16,13 @@ from simbox.native.models import NativeBootResult
 UID = "00000000-1111-2222-3333-444444444444"
 
 
+@pytest.fixture
+def safe_pids() -> tuple[int, int, int]:
+    excluded = {1, os.getpid(), os.getppid()}
+    candidates = (pid for pid in range(70001, 70006) if pid not in excluded)
+    return next(candidates), next(candidates), next(candidates)
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -29,6 +36,8 @@ UID = "00000000-1111-2222-3333-444444444444"
         "signal-record",
         "foreign",
         "stuck",
+        "cleanup-stuck",
+        "transient",
         "replacement",
         "no-group",
         "missing",
@@ -43,8 +52,13 @@ UID = "00000000-1111-2222-3333-444444444444"
     ],
 )
 def test_offline_lifecycle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    capsys: pytest.CaptureFixture[str],
+    safe_pids: tuple[int, int, int],
 ) -> None:
+    primary, _, _ = safe_pids
     native = create_autospec(live.NativeSimulatorClient, instance=True)
     turbo = create_autospec(live.NativeTurboClient, instance=True)
     native.status.return_value.ready = fault != "unready"
@@ -67,7 +81,7 @@ def test_offline_lifecycle(
     helper_stop = {"helper-before": 0, "helper-reboot": 1, "helper-after": 2}.get(fault)
     discover = live.discover_device_pids
     if helper_stop is not None:
-        pid = next(p for p in range(4242, 4245) if p not in {os.getpid(), os.getppid()})
+        pid = primary
         helper = tmp_path / "proc" / str(pid)
         helper.mkdir(parents=True)
         owner = os.geteuid()
@@ -80,7 +94,7 @@ def test_offline_lifecycle(
 
     def scan(name: str, *, expected_uuid: str | None = None) -> list[tuple[int, int]]:
         if native.list_devices.return_value == [running]:
-            return [(42, 1)]
+            return [(primary, 1)]
         if actions.count("stop") == helper_stop:
             return discover(name, proc_root=tmp_path / "proc", expected_uuid=expected_uuid)
         return []
@@ -93,7 +107,7 @@ def test_offline_lifecycle(
     )
     stat = tmp_path.stat()
     record = live.FrozenDeviceRecord(
-        live.NAME, "cgroup_v2", "now", str(control), ((42, 1),), stat.st_dev, stat.st_ino, UID
+        live.NAME, "cgroup_v2", "now", str(control), ((primary, 1),), stat.st_dev, stat.st_ino, UID
     )
     turbo.list_frozen_devices.return_value = []
     actions: list[str] = []
@@ -109,6 +123,9 @@ def test_offline_lifecycle(
         native.list_devices.return_value = [running]
         if fault == "changed":
             native.list_devices.return_value = [replace(running, name="other")]
+        if actions:
+            # The first boot's scope can disappear before the new boot.
+            events.unlink()
         step("reboot" if actions else "boot")
         return NativeBootResult(name, 1, True, "running")
 
@@ -125,7 +142,7 @@ def test_offline_lifecycle(
         if fault == "signal-record":
             turbo.list_frozen_devices.return_value = [
                 live.FrozenDeviceRecord(
-                    live.NAME, "sigstop", "now", None, ((42, 1),), device_uuid=UID
+                    live.NAME, "sigstop", "now", None, ((primary, 1),), device_uuid=UID
                 )
             ]
             raise KeyboardInterrupt
@@ -141,6 +158,8 @@ def test_offline_lifecycle(
         turbo.list_frozen_devices.return_value = [record]
         if fault != "events":
             events.write_text("populated 1\nfrozen 1\n")
+        if fault == "cleanup-stuck":
+            raise RuntimeError("freeze interrupted")
         step("freeze")
         return record
 
@@ -151,9 +170,9 @@ def test_offline_lifecycle(
             "expected_cgroup": (control, stat.st_dev, stat.st_ino),
         }
         if fault == "double-error":
-            raise RuntimeError("/private/70001/secret")
+            raise RuntimeError(f"/private/{primary}/secret")
         turbo.list_frozen_devices.return_value = []
-        if fault != "stuck" or actions.count("freeze") != 3:
+        if fault != "cleanup-stuck" and (fault != "stuck" or actions.count("freeze") != 3):
             events.write_text("populated 1\nfrozen 0\n")
         step("thaw")
         return {"cgroup_unfrozen": True}
@@ -172,7 +191,25 @@ def test_offline_lifecycle(
         assert turbo.thaw_device.call_count == 2
         native.stop_device.assert_not_called()
         return
-    if fault in {"events", "stuck"}:
+    if fault == "transient":
+        observe = live.observe
+        attempts = 0
+
+        def interrupted(pin: tuple[Path, int, int], frozen: bool) -> None:
+            nonlocal attempts
+            if not frozen and actions.count("thaw") == 2:
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("observation failed")
+            observe(pin, frozen)
+
+        monkeypatch.setattr(live, "observe", interrupted)
+        with pytest.raises(RuntimeError, match="observation failed"):
+            live.exercise(native, turbo, folder, UID)
+        assert attempts == 2
+        assert actions[-1] == "stop"
+        return
+    if fault in {"events", "stuck", "cleanup-stuck"}:
         from types import SimpleNamespace
 
         ticks = iter(range(0, 1000, 10))
@@ -183,10 +220,16 @@ def test_offline_lifecycle(
         turbo.thaw_device.assert_not_called()
         assert actions == ["boot"]
         return
-    if fault in {"foreign", "replacement", "stuck"}:
+    if fault in {"foreign", "replacement", "stuck", "cleanup-stuck"}:
         with pytest.raises(RuntimeError, match=r"scope|frozen"):
             live.exercise(native, turbo, folder, UID)
-        assert turbo.thaw_device.call_count == {"foreign": 0, "replacement": 1, "stuck": 3}[fault]
+        native.stop_device.assert_not_called()
+        assert (
+            turbo.thaw_device.call_count
+            == {"foreign": 0, "replacement": 1, "stuck": 3, "cleanup-stuck": 1}[fault]
+        )
+        if fault.endswith("stuck"):
+            assert "quarantine host" in capsys.readouterr().err
         return
     if helper_stop is not None:
         with pytest.raises(RuntimeError, match="processes"):
@@ -297,26 +340,28 @@ def test_reject_unsafe_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f
     ],
 )
 def test_freeze_after_preflight(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, safe_pids: tuple[int, int, int]
 ) -> None:
     from unittest.mock import Mock
 
     from simbox.errors import HostCheckError, IphoneBridgeError
     from simbox.turbo import pool
 
+    primary, secondary, foreign = safe_pids
+
     proc = tmp_path / "proc"
     cg = tmp_path / "cg"
-    pid = proc / "70001"
+    pid = proc / str(primary)
     pid.mkdir(parents=True)
     group = cg / f"x86sim-{live.NAME}.scope"
     group.mkdir(parents=True)
     control = group / "cgroup.freeze"
     control.write_text("0")
     members = group / "cgroup.procs"
-    members.write_text("70001\n")
+    members.write_text(f"{primary}\n")
     path = pid / "cgroup"
     path.write_text(f"0::/{group.name}\n")
-    pairs = [(70001, 555)]
+    pairs = [(primary, 555)]
     pin = live.find_dedicated_cgroup(
         pairs, live.NAME, proc_root=proc, cgroup_root=cg, required=True
     )
@@ -349,7 +394,7 @@ def test_freeze_after_preflight(
         group.rename(cg / "old")
         group.mkdir()
         control.write_text("0")
-        members.write_text("70001\n")
+        members.write_text(f"{primary}\n")
         monkeypatch.setattr(pool, "_write_cgroup_freeze_value", pool.write_cgroup_freeze_value)
         with pytest.raises(IphoneBridgeError, match="identity changed"):
             freeze()
@@ -394,7 +439,7 @@ def test_freeze_after_preflight(
         return
     if change == "late":
         monkeypatch.setattr(
-            client, "_verify_pinned_freeze_membership", Mock(return_value=[(70002, 556)])
+            client, "_verify_pinned_freeze_membership", Mock(return_value=[(secondary, 556)])
         )
         with pytest.raises(IphoneBridgeError, match="late processes"):
             freeze()
@@ -414,7 +459,7 @@ def test_freeze_after_preflight(
     elif change == "missing":
         path.unlink()
     else:
-        members.write_text("70001\n70003\n")
+        members.write_text(f"{primary}\n{foreign}\n")
     if change == "disabled":
         with pytest.raises(HostCheckError, match="exclusive"):
             freeze()
@@ -431,7 +476,7 @@ def test_freeze_after_preflight(
         }[change]
         with pytest.raises(IphoneBridgeError, match=reason) as exc:
             freeze()
-        assert "70003" not in str(exc.value) and "717" not in str(exc.value)
+        assert str(foreign) not in str(exc.value) and "717" not in str(exc.value)
     if change != "default":
         stop.assert_not_called()
     write.assert_not_called()
@@ -472,18 +517,22 @@ def test_freeze_after_preflight(
         "signal",
     ],
 )
-def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+def test_pinned_thaw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, safe_pids: tuple[int, int, int]
+) -> None:
     import json
 
     from simbox.errors import IphoneBridgeError
     from simbox.turbo import pool
+
+    primary, secondary, foreign = safe_pids
 
     group = tmp_path / f"x86sim-{live.NAME}.scope"
     group.mkdir()
     control = group / "cgroup.freeze"
     control.write_text("1\n")
     members = group / "cgroup.procs"
-    members.write_text("70003\n" if fault == "member" else "70001\n")
+    members.write_text(f"{foreign}\n" if fault == "member" else f"{primary}\n")
     if fault == "child":
         (group / "child").mkdir()
     st = group.stat()
@@ -493,7 +542,7 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         "cgroup_v2",
         "now",
         str(control),
-        ((70001, 555), (70002, 666)),
+        ((primary, 555), (secondary, 666)),
         st.st_dev,
         st.st_ino,
         UID,
@@ -512,7 +561,7 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
     for pid, start in record.pids:
         folder = proc / str(pid)
         folder.mkdir(parents=True)
-        zombie = pid == 70002
+        zombie = pid == secondary
         uid = os.geteuid() + int(zombie and fault == "uid")
         (folder / "status").write_text(f"Uid: {uid}\t{os.geteuid()}\t0\t0\n")
         mode = "Z" if zombie or fault == "all" else "S"
@@ -532,7 +581,7 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
             rel = "0::/other"
         (folder / "cgroup").write_text(rel + "\n")
     if fault in {"valid", "unlink", "listed"}:
-        members.write_text("70001\n70002\n")
+        members.write_text(f"{primary}\n{secondary}\n")
     if fault == "intent":
         intent = pool._write_thaw_intent(
             paths.native_freeze_dir,
@@ -543,9 +592,9 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
             device_uuid=UID,
         )
     if fault == "duplicate":
-        members.write_text("70001\n70001\n")
+        members.write_text(f"{primary}\n{primary}\n")
     if fault == "swap":
-        members.write_text("70001\n70003\n")
+        members.write_text(f"{primary}\n{foreign}\n")
     if fault == "all":
         members.write_text("")
     if fault == "missing":
@@ -572,7 +621,7 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         def fail(path: Path, **kw: bool) -> None:
             if path == state:
                 if fault == "unlink":
-                    members.write_text("70003\n")
+                    members.write_text(f"{foreign}\n")
                 raise PermissionError
             unlink(path, **kw)
 
@@ -595,14 +644,14 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         from unittest.mock import Mock
 
         (group / "cgroup.events").write_text("populated 1\nfrozen 1\n")
-        survivor = proc / "70001"
+        survivor = proc / str(primary)
         (survivor / "cmdline").write_bytes(b"/usr/bin/x86sim\0--helper\0")
         (survivor / "environ").write_bytes(f"SIMULATOR_UDID={UID}\0".encode())
         monkeypatch.setattr(client, "_probe_device_uuid", Mock(return_value=UID))
         monkeypatch.setattr(
             client,
             "_collect_ps_discovery_hints",
-            Mock(return_value=([70001, 70002], frozenset({UID}), dict(record.pids))),
+            Mock(return_value=([primary, secondary], frozenset({UID}), dict(record.pids))),
         )
         thaw()
         if fault == "reaped":

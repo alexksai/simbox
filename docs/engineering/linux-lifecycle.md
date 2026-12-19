@@ -52,7 +52,16 @@ kernel event changed.
 An uncertain freeze can leave a UUID-bound recovery record. Cleanup uses
 the same pinned thaw rules. A missing or changed scope leaves the record
 for investigation. Do not redirect recovery to a replacement scope.
-If inventory, identity or recovery is uncertain, quarantine the host and inspect
+Before cleanup stops an active first boot with a pinned scope, it requires
+populated `frozen 0` on that same scope, even if no freeze record remains.
+Failure blocks stop. After verified shutdown and an idle check, the runner
+discards the first pin before reboot. It makes no freezer writes on that boot.
+
+Automatic rollback after a failed freeze is an exception. It can release late
+members of the original scope without rechecking membership or child groups.
+It checks the recorded directory identity and never targets a replacement.
+If rollback leaves cleanup uncertain, quarantine the host. Likewise, if
+inventory, identity or recovery is uncertain, quarantine the host and inspect
 it before disposal. The runner reports the failing lifecycle stage and any
 cleanup failure separately. Preserve the private files for inspection.
 A surviving record alone cannot prove that the scope remains frozen.
