@@ -415,7 +415,7 @@ Create a private writable workspace from a verified local .simstate fixture.
 
 #### `simbox state checkpoint`
 
-Save a writable fork as a new .simstate archive without replacing existing files.
+Save a writable fork without replacing existing files. Simbox v0.1.5 and v0.1.6 reject checkpoints containing parent_sha256 and parent_state_id. Keep the original archive for rollback.
 
 - `name`: Workspace name under SIMBOX_HOME/state-forks.
 - `dest`: New .simstate archive path outside state-forks.
