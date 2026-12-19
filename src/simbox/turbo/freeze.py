@@ -548,6 +548,8 @@ def _freeze_record_fingerprint(record: FrozenDeviceRecord) -> str:
             else None
         ),
     }
+    if record.pinned_cgroup:
+        canonical["pinned_cgroup"] = True
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
@@ -1008,6 +1010,7 @@ class FrozenDeviceRecord:
     cgroup_ino: int | None = None
     device_uuid: str | None = None
     thaw_recovery_needed: bool = False
+    pinned_cgroup: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -1022,6 +1025,8 @@ class FrozenDeviceRecord:
             payload["cgroup_ino"] = self.cgroup_ino
         if self.device_uuid is not None:
             payload["device_uuid"] = self.device_uuid
+        if self.pinned_cgroup:
+            payload["pinned_cgroup"] = True
         if self.thaw_recovery_needed:
             payload["thaw_recovery_needed"] = True
         return payload
@@ -1110,6 +1115,15 @@ class FrozenDeviceRecord:
             if not isinstance(raw_uuid, str) or not _CANONICAL_UUID_RE.match(raw_uuid):
                 return None
             device_uuid = raw_uuid.lower()
+        pinned = "pinned_cgroup" in doc
+        if pinned and (
+            doc["pinned_cgroup"] is not True
+            or method != "cgroup_v2"
+            or device_uuid is None
+            or not parsed_pids
+            or len(dict(parsed_pids)) != len(parsed_pids)
+        ):
+            return None
         raw_recovery = doc.get("thaw_recovery_needed", False)
         if not isinstance(raw_recovery, bool):
             return None
@@ -1123,6 +1137,7 @@ class FrozenDeviceRecord:
             cgroup_ino=cg_ino,
             device_uuid=device_uuid,
             thaw_recovery_needed=raw_recovery,
+            pinned_cgroup=pinned,
         )
 
 
@@ -2549,6 +2564,7 @@ def _verify_cgroup_frozen_membership(
     *,
     allowed_pids: frozenset[int],
     post_pids: Sequence[tuple[int, int]],
+    exact_members: bool = False,
     expected_identity: tuple[int, int] | None = None,
     proc_root: Path | None = None,
     cgroup_root: Path | None = None,
@@ -2571,6 +2587,7 @@ def _verify_cgroup_frozen_membership(
             cgroup_root=cg_root,
             open_mode=os.O_RDONLY,
             allowed_pids=allowed_pids,
+            exact_members=exact_members,
             expected_identity=expected_identity,
         )
     except SimboxError as exc:

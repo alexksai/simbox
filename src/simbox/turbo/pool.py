@@ -1628,11 +1628,21 @@ class TurboPoolMixin(TurboAutomationMixin):
                 if record.cgroup_dev is not None and record.cgroup_ino is not None
                 else None
             )
+            if record.pinned_cgroup:
+                if frozenset(post_pids) != frozen_pid_set:
+                    raise FreezeIdentityMismatchError("Dedicated cgroup process set changed")
+                for pid, start in post_pids:
+                    info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
+                    if info is None or info[0] != my_uid or info[2] != start:
+                        raise FreezeIdentityMismatchError(
+                            "Dedicated cgroup process identity changed"
+                        )
             verify_cgroup_frozen_membership(
                 cg_file,
                 clean_dev,
                 allowed_pids=frozenset(p for p, _ in record.pids),
                 post_pids=post_pids,
+                exact_members=record.pinned_cgroup,
                 expected_identity=expected_identity,
                 proc_root=proc_root,
                 cgroup_root=cgroup_root,
@@ -1899,6 +1909,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                     frozen_at=now_iso,
                     pids=tuple(pids),
                     cgroup_freeze_file=str(cg_file) if cg_file else None,
+                    pinned_cgroup=expected_cgroup is not None,
                     cgroup_dev=2**64 - 1,
                     cgroup_ino=2**64 - 1,
                 )
@@ -1934,6 +1945,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                         record = FrozenDeviceRecord(
                             device=clean_dev,
                             method="cgroup_v2",
+                            pinned_cgroup=expected_cgroup is not None,
                             device_uuid=clean_expected_uuid if expected_cgroup else None,
                             frozen_at=now_iso,
                             cgroup_freeze_file=str(cg_file),
@@ -1971,6 +1983,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                     record = FrozenDeviceRecord(
                         device=clean_dev,
                         method="cgroup_v2",
+                        pinned_cgroup=expected_cgroup is not None,
                         device_uuid=clean_expected_uuid if expected_cgroup else None,
                         frozen_at=now_iso,
                         cgroup_freeze_file=str(cg_file),
@@ -2078,6 +2091,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                                 frozen_at=now_iso,
                                 cgroup_freeze_file=str(cg_file),
                                 pids=tuple(pids),
+                                pinned_cgroup=expected_cgroup is not None,
                                 device_uuid=clean_expected_uuid if expected_cgroup else None,
                                 cgroup_dev=eff_cg_dev,
                                 cgroup_ino=eff_cg_ino,
@@ -2938,6 +2952,10 @@ class TurboPoolMixin(TurboAutomationMixin):
                     raise IphoneBridgeError(
                         f"Native device {clean_dev!r} is not recorded as frozen",
                         hint="Run 'simbox turbo frozen' to list currently frozen devices.",
+                    )
+                if record.pinned_cgroup and expected_cgroup is None:
+                    raise IphoneBridgeError(
+                        "Thaw requires the pinned cgroup, expected UUID and freeze record"
                     )
                 if expected_cgroup is not None and (
                     clean_expected_uuid is None
