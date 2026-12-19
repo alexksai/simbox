@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,22 @@ from simbox.turbo import FrozenDeviceRecord, NativeTurboClient, freeze, pool
 
 
 @pytest.mark.parametrize("prior", ["none", "active", "older-copy", "recovery"])
-@pytest.mark.parametrize("stage", ["missing", "intent", "identity", "syscall", "after"])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "missing",
+        "intent",
+        "identity",
+        "syscall",
+        "after",
+        "drain-os",
+        "drain-bridge",
+        "denied",
+        "publish",
+        "cleanup",
+        "unreadable",
+    ],
+)
 def test_pinned_thaw_intent(
     tmp_path: Path, prior: str, stage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -69,6 +86,21 @@ def test_pinned_thaw_intent(
             device_uuid=uuid,
         )
 
+    if stage == "publish":
+        other = replace(record, device="tablet", pids=((live, 333),))
+        other_state = journal / "tablet.json"
+        other_raw = json.dumps(other.to_dict()).encode()
+        other_state.write_bytes(other_raw)
+        other_marker = pool._write_thaw_intent(
+            journal,
+            clean_dev="tablet",
+            state_file=other_state,
+            record_sha256=pool.hash_freeze_record_bytes(other_raw),
+            record_fingerprint=pool.freeze_record_fingerprint(other),
+            device_uuid=uuid,
+        )
+        other_before = other_marker.read_bytes()
+
     def thaw() -> None:
         client.thaw_device(
             "phone",
@@ -78,6 +110,20 @@ def test_pinned_thaw_intent(
             proc_root=proc,
             expected_cgroup=pin,
         )
+
+    if stage == "unreadable":
+        primary, fallback = pool.thaw_intent_paths(journal, "phone")
+        fallback.parent.mkdir(exist_ok=True)
+        fallback.write_bytes(b"{broken")
+        before = primary.read_bytes() if primary.exists() else None
+        control.write_text("1\n")
+        with pytest.raises(IphoneBridgeError, match="unreadable or corrupt"):
+            thaw()
+        assert (primary.read_bytes() if primary.exists() else None) == before
+        assert fallback.read_bytes() == b"{broken"
+        assert control.read_text() == "1\n"
+        assert state.read_bytes() == raw
+        return
 
     if stage == "missing":
         with pytest.raises(pool.CgroupGoneError) as failure:
@@ -100,32 +146,81 @@ def test_pinned_thaw_intent(
         def interrupt_write(fd: int, payload: bytes) -> int:
             if payload != b"0\n" or not os.path.samestat(os.fstat(fd), control.stat()):
                 return original_write(fd, payload)
+            if stage == "denied":
+                raise PermissionError("denied")
             if stage == "after":
                 original_write(fd, payload)
             raise interrupt
 
+        original_defer = freeze._defer_sigint
+        drain_error = OSError("drain") if stage == "drain-os" else IphoneBridgeError("drain")
+
+        @contextmanager
+        def fail_drain() -> Iterator[None]:
+            with original_defer():
+                yield
+            if control.read_text() == "0\n":
+                raise drain_error
+
+        original_sync = pool.fsync_dir_strict
+        syncs = 0
+
+        def fail_sync(path: Path) -> None:
+            nonlocal syncs
+            syncs += 1
+            if syncs <= 2:
+                raise OSError(f"sync {syncs}")
+            original_sync(path)
+
+        def fail_cleanup(*args: object, **kwargs: object) -> None:
+            raise OSError("cleanup")
+
         with monkeypatch.context() as patch:
-            if stage == "intent":
+            if stage.startswith("drain"):
+                patch.setattr(freeze, "_defer_sigint", fail_drain)
+                with pytest.raises(type(drain_error)) as drained:
+                    thaw()
+                assert drained.value is drain_error
+                assert control.read_text() == "0\n"
+                assert getattr(drained.value, "thaw_left_running", False) is None
+                assert state.read_bytes() == raw
+                assert pool._index_thaw_intents(journal).guards(state, record, raw)
+                return
+            if stage == "cleanup":
+                patch.setattr(pool, "_restore_prior_thaw_intent_or_clear", fail_cleanup)
+            if stage in {"publish", "cleanup"}:
+                patch.setattr(pool, "fsync_dir_strict", fail_sync)
+            elif stage == "intent":
                 patch.setattr(pool, "_write_thaw_intent", interrupt_intent)
             elif stage == "identity":
                 patch.setattr(freeze, "_open_dedicated_cgroup_handles", interrupt_identity)
             else:
                 patch.setattr(os, "write", interrupt_write)
-            with pytest.raises(KeyboardInterrupt) as caught:
-                thaw()
-        assert caught.value is interrupt
+            if stage in {"publish", "cleanup", "denied"}:
+                message = "sync 1.*sync 2" if stage != "denied" else "denied"
+                with pytest.raises(IphoneBridgeError, match=message) as failed:
+                    thaw()
+                error: BaseException = failed.value
+            else:
+                with pytest.raises(KeyboardInterrupt) as caught:
+                    thaw()
+                assert caught.value is interrupt
+                error = interrupt
         assert control.read_text() == ("0\n" if stage == "after" else "1\n")
         if stage in {"syscall", "after"}:
-            assert getattr(interrupt, "thaw_left_running", False) is None
+            assert getattr(error, "thaw_left_running", False) is None
             assert state.read_bytes() == raw
             assert pool._index_thaw_intents(journal).guards(state, record, raw)
             return
-        assert getattr(interrupt, "thaw_left_running", None) is False
+        assert getattr(error, "thaw_left_running", None) is False
     assert state.read_bytes() == raw
     index = pool._index_thaw_intents(journal)
     if prior in {"active", "older-copy"}:
         assert copy.read_bytes() == old_raw
         assert index.guards(copy, old, old_raw)
+    if stage == "cleanup" and prior == "older-copy":
+        assert index.guards(state, record, raw)
+        return
     control.write_text("1\n")
     with pytest.raises(IphoneBridgeError, match="requires the pinned cgroup"):
         client.thaw_device("phone", cgroup_root=tmp_path, proc_root=proc)
@@ -142,3 +237,6 @@ def test_pinned_thaw_intent(
         assert control.read_text() == "0\n"
         assert not state.exists()
     assert index.guards(state, record, raw) == (prior == "active")
+    if stage == "publish":
+        assert other_marker.read_bytes() == other_before
+        assert pool._index_thaw_intents(journal).guards(other_state, other, other_raw)

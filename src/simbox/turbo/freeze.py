@@ -3031,7 +3031,7 @@ def _write_cgroup_freeze_value(
     wait_frozen_timeout: float | None = None,
     exact_members: bool = False,
     recheck_members: Callable[[], frozenset[int]] | None = None,
-    before_write: Callable[[], None] | None = None,
+    set_delivery_possible: Callable[[bool], None] | None = None,
     expected_identity: tuple[int, int] | None = None,
     out_identity: list[tuple[int, int]] | None = None,
     verify_frozen: Callable[[], None] | None = None,
@@ -3097,11 +3097,14 @@ def _write_cgroup_freeze_value(
             out_identity.clear()
             out_identity.append((cg_dev, cg_ino))
         write_attempted = True
+        # Keep delivery possible through descriptor cleanup unless the syscall failed.
+        if set_delivery_possible is not None:
+            set_delivery_possible(True)
         try:
-            if before_write is not None:
-                before_write()
             os.write(fd_slots[1], payload)
         except OSError as exc:
+            if set_delivery_possible is not None:
+                set_delivery_possible(False)
             write_attempted = False
             if out_identity is not None:
                 out_identity.clear()

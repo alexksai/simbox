@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from simbox.core.fs import fsync_dir, fsync_dir_strict
 from simbox.core.validate import strict_json_loads
@@ -1191,6 +1191,14 @@ def _select_freezer(
     return cg_file
 
 
+class _FreezerOptions(TypedDict, total=False):
+    allowed_pids: frozenset[int]
+    exact_members: bool
+    recheck_members: Callable[[], frozenset[int]]
+    set_delivery_possible: Callable[[bool], None]
+    verify_frozen: Callable[[], None]
+
+
 def _strict_members(
     expected_cgroup: tuple[Path, int, int] | None,
     record: FrozenDeviceRecord,
@@ -1198,7 +1206,7 @@ def _strict_members(
     *,
     normal_thaw: bool = False,
     cgroup_root: Path | None = None,
-) -> dict[str, Any]:
+) -> _FreezerOptions:
     if expected_cgroup is None:
         return {}
 
@@ -1224,7 +1232,7 @@ def _thaw_cgroup(
     cgroup_root: Path | None,
     *,
     normal_thaw: bool,
-    mark_delivery_possible: Callable[[], None],
+    set_delivery_possible: Callable[[bool], None],
 ) -> bool:
     """Return False only for a confirmed gone, unpinned cgroup."""
     if not record.cgroup_freeze_file:
@@ -1237,13 +1245,13 @@ def _thaw_cgroup(
         else None
     )
     if expected_cgroup is None:
-        mark_delivery_possible()
+        set_delivery_possible(True)
     try:
         options = _strict_members(
             expected_cgroup, record, proc_root, normal_thaw=normal_thaw, cgroup_root=cgroup_root
         )
         if expected_cgroup is not None:
-            options["before_write"] = mark_delivery_possible
+            options["set_delivery_possible"] = set_delivery_possible
         _write_cgroup_freeze_value(
             Path(record.cgroup_freeze_file),
             "0",
@@ -3160,9 +3168,9 @@ class TurboPoolMixin(TurboAutomationMixin):
                     state_file, record, raw_state_bytes
                 )
 
-                def mark_delivery_possible() -> None:
+                def set_delivery_possible(possible: bool) -> None:
                     nonlocal call_left_running
-                    call_left_running = None
+                    call_left_running = None if possible else False
 
                 intent_path: Path | None = None
                 try:
@@ -3186,31 +3194,35 @@ class TurboPoolMixin(TurboAutomationMixin):
                                 or record.thaw_recovery_needed
                                 or (expected_record and expected_record.thaw_recovery_needed)
                             ),
-                            mark_delivery_possible=mark_delivery_possible,
+                            set_delivery_possible=set_delivery_possible,
                         )
                         stale_record_retired = not cgroup_unfrozen
                         call_left_running = cgroup_unfrozen
                         self.last_thaw_left_running = cgroup_unfrozen
                 except BaseException as exc:
-                    # An interrupt can land after publishing intent but before
-                    # its path returns. Keep the guard once delivery is possible.
+                    # A pinned marker can be replaced even when publication never
+                    # returns a path. Only the writer knows if delivery was possible.
                     unused_intent = (
-                        intent_path is not None
-                        if isinstance(exc, (SimboxError, OSError))
-                        else expected_cgroup is not None and call_left_running is False
+                        call_left_running is False
+                        if expected_cgroup is not None
+                        else intent_path is not None and isinstance(exc, (SimboxError, OSError))
                     )
                     if not unused_intent:
                         raise
                     call_left_running = False
-                    if not prior_intent_active:
-                        _restore_prior_thaw_intent_or_clear(
-                            freeze_dir,
-                            clean_dev,
-                            intent_path,
-                            exclude_name=state_file.name,
-                            drop_fp=record_fp,
-                            drop_sha256=record_sha256,
-                        )
+                    if not prior_intent_active and (
+                        intent_path is not None
+                        or record_fp in _index_thaw_intents(freeze_dir).fingerprints
+                    ):
+                        with contextlib.suppress(SimboxError, OSError):
+                            _restore_prior_thaw_intent_or_clear(
+                                freeze_dir,
+                                clean_dev,
+                                intent_path,
+                                exclude_name=state_file.name,
+                                drop_fp=record_fp,
+                                drop_sha256=record_sha256,
+                            )
                     raise
                 if record.method != "cgroup_v2":
                     maybe_resumed_pids: list[tuple[int, int]] = []
