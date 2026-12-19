@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import select
+import shutil
 import socket
 import stat
 import struct
@@ -74,6 +75,8 @@ from simbox.fabric.protocol import merge_labels, utc_now_iso
 from simbox.fabric.router import PolicyRouter
 from simbox.fabric.simstate import create_simstate, load_simstate
 from simbox.paths import SimboxPaths
+
+NODE = shutil.which("node")
 
 
 def _make_fake_caps(mode: str = "native") -> HostCapabilityReport:
@@ -1115,7 +1118,7 @@ class TestScopedHandoff:
     @contextlib.contextmanager
     def reviewer(self, op_id: str | None = None) -> Iterator[None]:
         with (
-            tempfile.TemporaryDirectory() as root,
+            tempfile.TemporaryDirectory(dir="/tmp") as root,
             serve_private_handoff(Path(root) / "s", self.broker, self.req) as private,
             subprocess.Popen(
                 [
@@ -1185,19 +1188,99 @@ class TestScopedHandoff:
             assert reply["ok"] is (status == 200)
             return reply.get("result", reply)
 
+    def reviewer_page(self) -> str:
+        with contextlib.closing(
+            http.client.HTTPConnection(self.review_origin.removeprefix("http://"), timeout=5)
+        ) as conn:
+            conn.request("GET", "/")
+            page = conn.getresponse()
+            assert page.status == 200
+            assert page.getheader("Referrer-Policy") == "same-origin"
+            policy = page.getheader("Content-Security-Policy", "")
+            assert "frame-ancestors 'none'" in policy
+            html = page.read().decode()
+            nonce = html.split('<script nonce="', 1)[1].split('"', 1)[0]
+            assert nonce and f"script-src 'nonce-{nonce}'" in policy
+            assert f"style-src 'nonce-{nonce}'" in policy and f'<style nonce="{nonce}">' in html
+            assert self.req["op_id"] not in html and "/api/" not in html
+            return html
+
+    def test_reviewer_script(self) -> None:
+        if not NODE:
+            pytest.skip("Node.js needed to exercise the reviewer page")
+        with self.reviewer():
+            page = self.reviewer_page()
+            assert page != self.reviewer_page()
+        script = page.split("<script ", 1)[1].split(">", 1)[1].split("</script>", 1)[0]
+        setup = """
+const assert = require("node:assert/strict");
+const fields = {key:{}, after:{valueAsNumber:1}, result:{},
+                actions:{addEventListener(name, fn){ this[name] = fn; }}};
+global.document = {getElementById: id => fields[id]};
+let hide, finish;
+global.addEventListener = (name, fn) => { if (name === "pagehide") hide = fn; };
+global.fetch = (url, options) => {
+  assert.equal(url, "/review");
+  assert.equal(options.credentials, "omit");
+  assert.equal(options.redirect, "error");
+  assert.equal(fields.key.value, "");
+  assert.equal(JSON.parse(options.body).after, 1);
+  return new Promise(resolve => { finish = resolve; });
+};
+"""
+        exercise = """
+(async () => {
+  const resume = () => {
+    fields.key.value = "private";
+    return fields.actions.click({target:{dataset:{action:"events"}}});
+  };
+  const success = {ok:true, status:200, json:async () => ({ok:true,result:{
+    request:{op_id:"op-demo",project_id:"demo",target_id:"counter"},
+    state:"completed",cleanup:"idle",cursor:3,gap:true,events:[]
+  }})};
+  const first = resume();
+  finish(success);
+  await first;
+  assert.match(fields.result.textContent, /history gap/);
+  assert.equal(fields.after.value, 3);
+  const late = resume();
+  hide();
+  finish(success);
+  await late;
+  assert.equal(fields.result.textContent, "");
+  assert.equal(fields.after.value, "0");
+  assert.equal(fields.actions.disabled, false);
+  for (const [status, code, expected] of [
+    [403, "permission_denied", /permission denied/i],
+    [403, "unknown_run", /unknown operation/i],
+    [403, "unavailable", /unconfirmed/i],
+    [503, "grant_revoked", /unconfirmed/i]
+  ]) {
+    const pending = resume();
+    finish({ok:false,status,json:async () => ({
+      ok:false,type:"MeshOperationError",code,error:"private"
+    })});
+    await pending;
+    assert.match(fields.result.textContent, expected);
+    assert.doesNotMatch(fields.result.textContent, /private/);
+  }
+  console.log("passed");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            [NODE, "-"],
+            input=setup + script + exercise,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "passed"
+
     def test_reviewer_lifecycle(self) -> None:
         with self.reviewer():
-            with contextlib.closing(
-                http.client.HTTPConnection(self.review_origin.removeprefix("http://"), timeout=5)
-            ) as conn:
-                conn.request("GET", "/")
-                page = conn.getresponse()
-                assert page.status == 200
-                assert page.getheader("Referrer-Policy") == "same-origin"
-                assert "frame-ancestors 'none'" in page.getheader("Content-Security-Policy", "")
-                html = page.read().decode()
-                assert 'credentials: "omit"' in html and 'key.value = ""' in html
-                assert self.req["op_id"] not in html and "/api/" not in html
+            self.reviewer_page()
             assert self.review("dry_run", self.a.fork)["cursor"] == 0
             assert self.review("fork", self.a.fork)["state"] == "queued"
             assert self.review("cleanup", self.a.control, 403)["code"] == "still_active"

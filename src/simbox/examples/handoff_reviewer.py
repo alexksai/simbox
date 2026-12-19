@@ -18,17 +18,39 @@ _PAGE = r"""<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Simbox counter review</title>
+<style nonce="NONCE">
+* { box-sizing: border-box }
+body { margin: 0; background: #f5f7fa; color: #172437; font: 1rem/1.5 system-ui, sans-serif }
+main { max-width: 42rem; margin: 5vh auto; padding: 0 1rem }
+h1 { margin: .3rem 0; font-size: clamp(1.5rem, 5vw, 2rem) }
+small, legend { color: #075e55; font-weight: 650; letter-spacing: .04em }
+fieldset, pre { min-width: 0; margin: 1.5rem 0; padding: 1rem; border-radius: .7rem }
+fieldset { background: white; border: 1px solid #ced7e1 }
+label { display: block; font-weight: 600 }
+input, button { padding: .55rem .8rem; font: inherit; border-radius: .4rem }
+input { width: 100%; margin-top: .25rem; border: 1px solid #74869a }
+#after { width: 6rem }
+div { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin-top: 1rem }
+button { background: #eaf0f6; color: inherit; border: 1px solid #c6d2e0; cursor: pointer }
+button[data-action="events"] { background: #075e55; color: white; border-color: #075e55 }
+button:hover { filter: brightness(.93) }
+button:disabled { opacity: .6; cursor: wait }
+:focus-visible { outline: 3px solid #146bc3; outline-offset: 2px }
+pre { background: #172437; color: #e2f4f2; white-space: pre-wrap; overflow-wrap: anywhere }
+pre:empty { display: none }
+</style>
 <main>
+<small>SIMBOX · LOCAL HANDOFF</small>
 <h1>Synthetic counter review</h1>
 <p>Enter the role credential for each action. Check events before retrying.</p>
 <fieldset id="actions"><legend>Approved handoff</legend>
 <label>Credential <input id="key" type="password" autocomplete="off" maxlength="64"></label>
-<p><label>Events after cursor <input id="after" type="number" value="0" min="0"></label>
-<button data-action="events">Resume events (view)</button></p>
-<button data-action="dry_run">Dry run (fork)</button>
-<button data-action="fork">Queue fork (fork)</button>
-<button data-action="cancel">Cancel fork (control)</button>
-<button data-action="cleanup">Queue cleanup (control)</button>
+<div><label>Events after cursor<br><input id="after" type="number" value="0" min="0"></label>
+<button data-action="events">Resume events (view)</button></div>
+<div><button data-action="dry_run">Dry run (fork)</button>
+<button data-action="fork">Queue fork (fork)</button></div>
+<div><button data-action="cancel">Cancel fork (control)</button>
+<button data-action="cleanup">Queue cleanup (control)</button></div>
 </fieldset>
 <pre id="result" role="status"></pre>
 </main>
@@ -36,10 +58,18 @@ _PAGE = r"""<!doctype html>
 const field = id => document.getElementById(id);
 const key = field("key"), after = field("after"), output = field("result");
 const actions = field("actions");
-addEventListener("pagehide", () => { key.value = ""; output.textContent = ""; });
+let generation = 0;
+addEventListener("pagehide", () => {
+  ++generation;
+  key.value = "";
+  after.value = "0";
+  output.textContent = "";
+  actions.disabled = false;
+});
 actions.addEventListener("click", async event => {
   const action = event.target.dataset.action;
   if (!action || actions.disabled) return;
+  const current = generation;
   const payload = {action, credential: key.value.trim()};
   key.value = "";
   if (action === "events") payload.after = after.valueAsNumber;
@@ -52,13 +82,25 @@ actions.addEventListener("click", async event => {
       headers: {"Content-Type": "application/json", "X-Simbox-Request": "1"},
       body: JSON.stringify(payload), signal: AbortSignal.timeout(12000)
     });
-    const {ok, result, code} = await response.json();
-    if (!response.ok || !ok) {
+    const {ok, result, code, type} = await response.json();
+    if (generation !== current) return;
+    if (!response.ok || ok !== true) {
+      if (![400, 403].includes(response.status) || ok !== false || type !== "MeshOperationError") {
+        output.textContent = unknown;
+        return;
+      }
       output.textContent = new Map([
         ["permission_denied", "Permission denied. Check the role credential."],
         ["grant_revoked", "Access revoked or expired."],
         ["invalid_cursor", "Invalid cursor. Resume from zero."],
         ["still_active", "Fork still active. Check events before cleanup."],
+        ["unknown_run", "Unknown operation. Ask the operator to check the handoff."],
+        ["invalid_request", "Invalid request. Check the handoff with the operator."],
+        ["broker_restarting", "Broker restarting. Resume events once it is ready."],
+        ["request_mismatch", "Request differs from the approved operation."],
+        ["project_mismatch", "Project differs from the approved operation."],
+        ["target_mismatch", "Target differs from the approved operation."],
+        ["digest_mismatch", "The approved digest does not match."],
         ["unavailable_seed", "Approved seed unavailable."]
       ]).get(code) || unknown;
       return;
@@ -71,9 +113,9 @@ actions.addEventListener("click", async event => {
     ].join("\n");
     after.value = result.cursor;
   } catch {
-    output.textContent = unknown;
+    if (generation === current) output.textContent = unknown;
   } finally {
-    actions.disabled = false;
+    if (generation === current) actions.disabled = false;
   }
 });
 </script></html>"""
@@ -123,7 +165,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; "
-            "connect-src 'self'; " + (f"script-src 'nonce-{nonce}'" if nonce else ""),
+            "connect-src 'self'; "
+            + (f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'" if nonce else ""),
         )
         self.end_headers()
         if self.command != "HEAD":
