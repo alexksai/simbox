@@ -50,6 +50,7 @@ def request(
 
 
 @pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.usefixtures("python_sigint_handler")
 def test_private_review(tmp_path: Path, outage: bool) -> None:
     args = ["-m", "simbox.examples.cancellation.review", "--processes"]
     if outage:
