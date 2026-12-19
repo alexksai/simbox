@@ -30,8 +30,6 @@ grant = broker.approve_handoff(
     node_id, project_id, target_id, source_rev, synthetic_seed(broker.home), ttl=600
 )
 request = grant.request
-plan = broker.handoff(request, grant.fork, "dry_run")
-queued = broker.handoff(request, grant.fork, "fork")
 ```
 
 Treat the approval result as private. Deliver individual credentials through
@@ -62,6 +60,57 @@ for refusals such as `project_mismatch`, `target_mismatch`, `digest_mismatch`,
 `request_mismatch`, `unavailable_seed`, `permission_denied`, `grant_revoked`
 and `invalid_cursor`. Surface refusal without echoing submitted data.
 
+## Local Linux CLI
+
+Keep the existing broker alive. In the operator process, after the approval
+above, serve only that request. Choose a short path in a trusted location.
+The socket and its immediate directory must be private and owned by the
+effective user. Both peers check the Linux peer UID. Processes running under
+the same UID share this trust boundary. Use only the operator-supplied path.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from simbox.deploy.private_handoff import serve_private_handoff
+
+with TemporaryDirectory(dir="/tmp") as private:
+    endpoint = Path(private) / "handoff.sock"
+    with serve_private_handoff(endpoint, broker, request):
+        print(endpoint, request["op_id"], flush=True)
+        input("Press Enter after the worker acknowledges cleanup. ")
+```
+
+In a second terminal under the same account, set `socket` and `op` from
+the two printed values. The examples assume the operator has separately
+provided each authorized role as a private file containing one line under
+`$roles`. A secret manager can also pipe the line directly. Never put the
+credential in shell arguments. Each invocation starts a fresh client.
+
+```bash
+simbox mesh handoff discover
+handoff() {
+    local action=$1
+    shift
+    simbox mesh handoff "$action" --socket "$socket" --op-id "$op" "$@"
+}
+handoff dry-run < "$roles/fork"
+handoff fork < "$roles/fork"
+handoff events --after 0 < "$roles/view"
+# Run the first worker poll below. Resume from the queued cursor.
+handoff events --after 1 < "$roles/view"
+handoff cleanup < "$roles/control"
+# Run the second worker poll below, then check the final snapshot.
+handoff events --after 3 < "$roles/view"
+```
+
+To cancel a queued fork instead, run `handoff cancel < "$roles/control"`
+before the first poll. Discovery needs no endpoint or credential. Actions
+return JSON with `ok` and `result` on success (exit 0), or `ok=false`,
+`type`, `error` and a safe `code` on refusal or transport failure (exit 1).
+The client allows five seconds for stdin and five seconds for socket I/O.
+Frames are limited to 16 KiB. After a timeout, read events for this same
+operation before retrying. Closing the socket preserves broker state.
+
 ## Worker and recovery
 
 ```python
@@ -74,8 +123,7 @@ session = dict(
     lease_generation=established["lease_generation"],
 )
 reply = run_handoff_once(worker_home, origin, worker_key, session, request, grant.worker)
-page = broker.handoff(request, grant.view, "events", after=0)
-broker.handoff(request, grant.control, "cleanup")
+# Wait for the client to queue cleanup before the second call.
 run_handoff_once(worker_home, origin, worker_key, session, request, grant.worker)
 ```
 
@@ -116,5 +164,5 @@ further commands, so any surviving local copy needs operator reconciliation.
 Broker receipts and worker journals have no automatic deletion in v1.
 
 Run `pytest -q tests/test_deploy_mesh_server.py -k ScopedHandoff` for the
-offline contract. CLI and browser transport, credential distribution and
+offline contract. Browser transport, credential distribution and
 independent two-host verification remain separate integration work.

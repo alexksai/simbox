@@ -2074,6 +2074,46 @@ Enroll or resume this host as an outbound mesh worker for a Simbox console.
 
 Manage remote outbound mesh worker enrollment and nodes on a Simbox console.
 
+#### `simbox mesh handoff discover`
+
+Show the offline action schema.
+
+#### `simbox mesh handoff dry-run`
+
+Read the fork credential from noninteractive stdin.
+
+- `--socket` `SOCKET` (required): Private Unix socket path.
+- `--op-id` `OP_ID` (required): Approved operation ID.
+
+#### `simbox mesh handoff fork`
+
+Read the fork credential from noninteractive stdin.
+
+- `--socket` `SOCKET` (required): Private Unix socket path.
+- `--op-id` `OP_ID` (required): Approved operation ID.
+
+#### `simbox mesh handoff events`
+
+Read the view credential from noninteractive stdin.
+
+- `--socket` `SOCKET` (required): Private Unix socket path.
+- `--op-id` `OP_ID` (required): Approved operation ID.
+- `--after` `AFTER`: Last applied event cursor.
+
+#### `simbox mesh handoff cancel`
+
+Read the control credential from noninteractive stdin.
+
+- `--socket` `SOCKET` (required): Private Unix socket path.
+- `--op-id` `OP_ID` (required): Approved operation ID.
+
+#### `simbox mesh handoff cleanup`
+
+Read the control credential from noninteractive stdin.
+
+- `--socket` `SOCKET` (required): Private Unix socket path.
+- `--op-id` `OP_ID` (required): Approved operation ID.
+
 #### `simbox mesh code`
 
 Issue a one-time mesh join code for a worker node.

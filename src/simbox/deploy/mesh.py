@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from simbox.core.fs import atomic_write_bytes, atomic_write_json, read_bounded_regular_bytes
+from simbox.core.handoff import HANDOFF_ROLES
 from simbox.core.validate import has_control_chars, has_surrogates, strict_json_loads
 from simbox.deploy.handoff import TERMINAL, Handoff
 from simbox.errors import FabricError
@@ -1779,14 +1780,7 @@ class MeshBroker:
             if not isinstance(action, str):
                 reject("invalid_action")
             run = self._load_handoff(request, dry_run=action == "dry_run")
-            role = {
-                "events": "view",
-                "dry_run": "fork",
-                "fork": "fork",
-                "cleanup": "control",
-                "cancel": "control",
-                "revoke": "control",
-            }.get(action)
+            role = "control" if action == "revoke" else HANDOFF_ROLES.get(action)
             if role is None:
                 reject("invalid_action")
             run.authorize(role, credential)
