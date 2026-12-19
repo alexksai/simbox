@@ -11,7 +11,30 @@ from simbox.fabric.android_upgrade import UpgradeState
 
 _TEXT = "android.widget.TextView"
 _CLASSES = (_TEXT, _TEXT, "android.widget.Button", _TEXT)
-_ROW = re.compile(r"[a-z]+[ ]+[0-9]{1,12}\.[0-9]{2} EUR")
+_LEGACY_ROW = re.compile(r"[a-z]+[ ]+[0-9]{1,12}\.[0-9]{2} EUR")
+_PENDING_ROW = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._-]{0,63})  [a-z]{1,120}  [0-9]{1,12}\.[0-9]{2}  [A-Z]{3}  pending"
+)
+
+
+def _history(listing: str, status: str) -> str:
+    if status == "Pending locally":
+        rows = listing.strip().splitlines()
+        if not rows or any(not _LEGACY_ROW.fullmatch(row) for row in rows):
+            raise FabricError("Missing or malformed expense listing")
+        return "\n".join(sorted(" ".join(row.split()) for row in rows))
+
+    rows = listing.split("\n")
+    count = len(rows)
+    if status != f"0 of {count} synced, {count} pending":
+        raise FabricError("Expected all visible expenses to be pending")
+    seen: set[str] = set()
+    for row in rows:
+        match = _PENDING_ROW.fullmatch(row)
+        if not match or match[1] in seen:
+            raise FabricError("Malformed pending expense or duplicate ID")
+        seen.add(match[1])
+    return "\n".join(sorted(rows))
 
 
 def observe_expenses(
@@ -59,14 +82,7 @@ def observe_expenses(
         ):
             raise FabricError("Unexpected expense screen owner or structure")
     title, listing, button, status = (node.get("text", "") for node in layout)
-    if (
-        title != f"Offline Expenses ({variant})"
-        or button.casefold() != "reconnect and sync"
-        or status != "Pending locally"
-    ):
+    if title != f"Offline Expenses ({variant})" or button.casefold() != "reconnect and sync":
         raise FabricError("Expected the requested expense build before sync")
-    rows = listing.strip().splitlines()
-    if not rows or any(not _ROW.fullmatch(row) for row in rows):
-        raise FabricError("Missing or malformed expense listing")
-    canonical = "\n".join(sorted(" ".join(row.split()) for row in rows))
+    canonical = _history(listing, status)
     return UpgradeState(apk_sha256, hashlib.sha256(canonical.encode()).hexdigest())
