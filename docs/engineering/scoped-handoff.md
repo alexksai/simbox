@@ -246,9 +246,10 @@ with TemporaryDirectory(dir="/tmp") as private:
 ## Local reviewer without console access
 
 For a browser-only reviewer, the operator can start a separate, disposable
-listener from the installed wheel. Keep the demo above running at its first
-prompt. In a second terminal under the operator account, paste the demo's
-first printed line at the read prompt.
+listener from the installed wheel. Start the demo above with `python demo.py`
+and leave it at the first prompt. Skip the console sign-in steps. In a second
+terminal under the operator account, paste the demo's first printed line at
+the read prompt.
 
 ```bash
 read -r console_origin root op
@@ -288,9 +289,10 @@ does not demonstrate remote access or isolation between OS accounts.
 ## Worker and recovery
 
 To run each poll in a fresh installed Python process, start the same demo
-with `python demo.py --external-worker`. Keep it running. Follow steps 1
-and 2 above to queue the fork. For step 3, run the worker below from a
-second terminal after queueing each phase. Confirm the phase in events
+with `python demo.py --external-worker`. Keep it running. Use the operator
+console, CLI or local reviewer to queue the fork. In this mode pressing
+Enter only advances the prompt. After queueing each phase, the operator
+runs the worker below in a separate terminal. Confirm completion in events
 before pressing Enter in the demo.
 
 The demo creates a dedicated 0700 worker directory, establishes a session
