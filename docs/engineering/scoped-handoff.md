@@ -243,12 +243,56 @@ with TemporaryDirectory(dir="/tmp") as private:
    re-enter the ID and last cursor, or start at zero for a fresh snapshot.
    A lost response leaves the outcome unconfirmed. Read events before retrying.
 
+## Local reviewer without console access
+
+For a browser-only reviewer, the operator can start a separate, disposable
+listener from the installed wheel. Start the demo above with `python demo.py`
+and leave it at the first prompt. Skip the console sign-in steps. In a second
+terminal under the operator account, paste the demo's first printed line at
+the read prompt.
+
+```bash
+read -r console_origin root op
+python -I -m simbox.examples.handoff_reviewer --socket "$root/s" --op-id "$op"
+```
+
+Give the reviewer only the **new** printed loopback URL and separately
+deliver the individual credentials they need. Keep the demo directory,
+console URL, admin token and worker credentials private. Use a fresh private
+browser profile on this machine with password saving disabled. Cookies can
+span ports, so keep the operator console in a separate profile. No login or
+operation selection is needed. The page clears the password field on each
+action and sends the credential in the POST body.
+
+1. Use the fork credential for Dry run and confirm the fork remains approved.
+   Re-enter it for Queue fork. The operator presses Enter in the demo.
+2. Use the view credential for Resume events. Confirm the fork completed.
+   The cursor advances automatically. After a reload enter the last cursor
+   or start at zero. A history gap replaces missed events with a snapshot.
+3. Use control for Queue cleanup. The operator presses Enter again. Resume
+   with view and confirm cleanup completed. Close the tab, stop the reviewer
+   with Ctrl-C and exit the demo. To exercise Cancel fork instead, use
+   control before the first poll and restart the disposable demo afterward.
+
+Only the operator chooses the absolute socket path and operation ID. The
+listener checks the private endpoint on each action. A printed URL alone
+does not confirm broker availability. If an outcome is unconfirmed, read
+events before retrying. Expiry or revocation requires operator follow-up.
+
+This example assumes a trusted local host. Anyone on loopback can load the
+empty page. The broker authorizes each action independently. A reviewer
+with shell access as the operator could read the demo files directly.
+The listener handles one connection at a time and provides no protection
+against local denial of service. Never forward or publish it. This exercise
+does not demonstrate remote access or isolation between OS accounts.
+
 ## Worker and recovery
 
 To run each poll in a fresh installed Python process, start the same demo
-with `python demo.py --external-worker`. Keep it running. Follow steps 1
-and 2 above to queue the fork. For step 3, run the worker below from a
-second terminal after queueing each phase. Confirm the phase in events
+with `python demo.py --external-worker`. Keep it running. Use the operator
+console, CLI or local reviewer to queue the fork. In this mode pressing
+Enter only advances the prompt. After queueing each phase, the operator
+runs the worker below in a separate terminal. Confirm completion in events
 before pressing Enter in the demo.
 
 The demo creates a dedicated 0700 worker directory, establishes a session

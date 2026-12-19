@@ -8,6 +8,8 @@ import http.client
 import json
 import os
 import secrets
+import select
+import shutil
 import socket
 import stat
 import struct
@@ -73,6 +75,8 @@ from simbox.fabric.protocol import merge_labels, utc_now_iso
 from simbox.fabric.router import PolicyRouter
 from simbox.fabric.simstate import create_simstate, load_simstate
 from simbox.paths import SimboxPaths
+
+NODE = shutil.which("node")
 
 
 def _make_fake_caps(mode: str = "native") -> HostCapabilityReport:
@@ -1110,6 +1114,225 @@ class TestScopedHandoff:
         if error:
             assert body["code"] == error and body["type"] and body["error"]
         return body.get("result", body)
+
+    @contextlib.contextmanager
+    def reviewer(self, op_id: str | None = None) -> Iterator[None]:
+        with (
+            tempfile.TemporaryDirectory(dir="/tmp") as root,
+            serve_private_handoff(Path(root) / "s", self.broker, self.req) as private,
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "simbox.examples.handoff_reviewer",
+                    "--socket",
+                    str(private.endpoint),
+                    "--op-id",
+                    op_id or self.req["op_id"],
+                ],
+                env=dict(
+                    os.environ,
+                    LC_ALL="C",
+                    PYTHONPATH=str(Path(deploy_pkg.__file__).resolve().parents[2]),
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as process,
+        ):
+            try:
+                assert process.stdout and select.select([process.stdout], [], [], 10)[0]
+                self.review_origin = process.stdout.readline().strip().removesuffix("/")
+                assert self.review_origin.startswith("http://127.0.0.1:")
+                yield
+            finally:
+                process.terminate()
+                stdout, stderr = process.communicate(timeout=5)
+                assert not stdout and not stderr
+
+    def review(
+        self,
+        action: str,
+        credential: str,
+        status: int = 200,
+        *,
+        headers: dict[str, str] | None = None,
+        path: str = "/review",
+        raw: bytes | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        body = (
+            raw
+            if raw is not None
+            else json.dumps(dict(action=action, credential=credential, **extra)).encode()
+        )
+        request_headers = {
+            "Origin": self.review_origin,
+            "X-Simbox-Request": "1",
+            "Content-Type": "application/json",
+            **(headers or {}),
+        }
+        with contextlib.closing(
+            http.client.HTTPConnection(self.review_origin.removeprefix("http://"), timeout=10)
+        ) as conn:
+            conn.request("POST", path, body, request_headers)
+            response = conn.getresponse()
+            assert response.status == status
+            assert response.getheader("Cache-Control") == "no-store"
+            assert not response.getheader("Set-Cookie")
+            assert not response.getheader("Access-Control-Allow-Origin")
+            data = response.read().decode()
+            for key in (self.a.view, self.a.fork, self.a.control, self.a.worker, self.key):
+                assert key not in data
+            reply = json.loads(data)
+            assert reply["ok"] is (status == 200)
+            return reply.get("result", reply)
+
+    def reviewer_page(self) -> str:
+        with contextlib.closing(
+            http.client.HTTPConnection(self.review_origin.removeprefix("http://"), timeout=5)
+        ) as conn:
+            conn.request("GET", "/")
+            page = conn.getresponse()
+            assert page.status == 200
+            assert page.getheader("Referrer-Policy") == "same-origin"
+            policy = page.getheader("Content-Security-Policy", "")
+            assert "frame-ancestors 'none'" in policy
+            html = page.read().decode()
+            nonce = html.split('<script nonce="', 1)[1].split('"', 1)[0]
+            assert nonce and f"script-src 'nonce-{nonce}'" in policy
+            assert f"style-src 'nonce-{nonce}'" in policy and f'<style nonce="{nonce}">' in html
+            assert self.req["op_id"] not in html and "/api/" not in html
+            return html
+
+    def test_reviewer_script(self) -> None:
+        if not NODE:
+            pytest.skip("Node.js needed to exercise the reviewer page")
+        with self.reviewer():
+            page = self.reviewer_page()
+            assert page != self.reviewer_page()
+        script = page.split("<script ", 1)[1].split(">", 1)[1].split("</script>", 1)[0]
+        setup = """
+const assert = require("node:assert/strict");
+const fields = {key:{}, after:{valueAsNumber:1}, result:{},
+                actions:{addEventListener(name, fn){ this[name] = fn; }}};
+global.document = {getElementById: id => fields[id]};
+let hide, finish;
+global.addEventListener = (name, fn) => { if (name === "pagehide") hide = fn; };
+global.fetch = (url, options) => {
+  assert.equal(url, "/review");
+  assert.equal(options.credentials, "omit");
+  assert.equal(options.redirect, "error");
+  assert.equal(fields.key.value, "");
+  assert.equal(JSON.parse(options.body).after, 1);
+  return new Promise(resolve => { finish = resolve; });
+};
+"""
+        exercise = """
+(async () => {
+  const resume = () => {
+    fields.key.value = "private";
+    return fields.actions.click({target:{dataset:{action:"events"}}});
+  };
+  const success = {ok:true, status:200, json:async () => ({ok:true,result:{
+    request:{op_id:"op-demo",project_id:"demo",target_id:"counter"},
+    state:"completed",cleanup:"idle",cursor:3,gap:true,events:[]
+  }})};
+  const first = resume();
+  finish(success);
+  await first;
+  assert.match(fields.result.textContent, /history gap/);
+  assert.equal(fields.after.value, 3);
+  const late = resume();
+  hide();
+  finish(success);
+  await late;
+  assert.equal(fields.result.textContent, "");
+  assert.equal(fields.after.value, "0");
+  assert.equal(fields.actions.disabled, false);
+  for (const [status, code, expected] of [
+    [403, "permission_denied", /permission denied/i],
+    [403, "unknown_run", /unknown operation/i],
+    [403, "unavailable", /unconfirmed/i],
+    [503, "grant_revoked", /unconfirmed/i]
+  ]) {
+    const pending = resume();
+    finish({ok:false,status,json:async () => ({
+      ok:false,type:"MeshOperationError",code,error:"private"
+    })});
+    await pending;
+    assert.match(fields.result.textContent, expected);
+    assert.doesNotMatch(fields.result.textContent, /private/);
+  }
+  console.log("passed");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            [NODE, "-"],
+            input=setup + script + exercise,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "passed"
+
+    def test_reviewer_lifecycle(self) -> None:
+        with self.reviewer():
+            self.reviewer_page()
+            assert self.review("dry_run", self.a.fork)["cursor"] == 0
+            assert self.review("fork", self.a.fork)["state"] == "queued"
+            assert self.review("cleanup", self.a.control, 403)["code"] == "still_active"
+            assert self.worker()["result"] == "completed"
+            snapshot = self.review("events", self.a.view, after=1)
+            assert snapshot["request"] == self.req
+            assert [e["cursor"] for e in snapshot["events"]] == [2, 3]
+            assert self.review("cleanup", self.a.control)["cleanup"] == "queued"
+            assert self.worker()["result"] == "completed"
+            assert self.review("events", self.a.view, after=0)["gap"]
+            final = self.review("events", self.a.view, after=3)
+            assert final["cleanup"] == "completed" and final["cursor"] == 6
+            assert not list(self.home.rglob("fork.simstate"))
+
+    def test_reviewer_refusals(self) -> None:
+        other = self.approve("other")
+        with self.reviewer(other.request["op_id"]):
+            assert self.review("fork", self.a.fork, 403)["code"] == "unknown_run"
+        with self.reviewer():
+            for headers in (
+                {"Origin": "null"},
+                {"Origin": self.origin},
+                {"Host": "localhost"},
+                {"X-Simbox-Request": ""},
+                {"Content-Type": "text/plain"},
+                {"Transfer-Encoding": "chunked"},
+            ):
+                self.review("fork", self.a.fork, 403, headers=headers)
+            for path in ("/api/mesh/handoff", "/api/auth/login", "/review?x=1", "//review"):
+                self.review("fork", self.a.fork, 403, path=path)
+            for action in ("approve", "inspect", "revoke", "poll"):
+                self.review(action, self.a.control, 400)
+            self.review("fork", self.a.fork, 400, op_id=other.request["op_id"])
+            self.review("fork", self.a.fork, 400, request=self.req)
+            self.review("fork", self.a.fork, 400, raw=b'{"action":1,"action":2}')
+            self.review("fork", self.a.fork, 413, raw=b"x" * 1025)
+            for key in (self.a.view, self.a.control, self.a.worker, other.fork):
+                assert self.review("fork", key, 403)["code"] == "permission_denied"
+            for cursor in (True, -1, 1):
+                assert (
+                    self.review("events", self.a.view, 403, after=cursor)["code"]
+                    == "invalid_cursor"
+                )
+            assert self.status()["cursor"] == 0
+            self.review("fork", self.a.fork)
+            assert self.review("cancel", self.a.control)["state"] == "cancelled"
+            self.broker.handoff(self.req, self.a.control, "revoke")
+            assert self.review("events", self.a.view, 403, after=0)["code"] == "grant_revoked"
+
+    def test_reviewer_expiry(self) -> None:
+        with self.reviewer(), patch("time.time", return_value=self.req["expires_at"]):
+            assert self.review("fork", self.a.fork, 403)["code"] == "grant_revoked"
 
     def browser(
         self,
