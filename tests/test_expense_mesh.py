@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ from test_expense_transfer import homes as homes
 
 import simbox
 from simbox.deploy import DeployConfig, HostCapabilityReport, create_deploy_server
+from simbox.deploy.mesh_worker import mesh_exchange
 from simbox.deploy.private_handoff import exchange, serve_private_handoff
 from simbox.errors import HostCheckError
 from simbox.examples.expenses.mesh import approve_checkpoint
@@ -28,9 +30,13 @@ from simbox.fabric.models import BackendKind, HardwareProvenance, NodeCapability
 from simbox.paths import SimboxPaths
 
 
-@pytest.mark.parametrize("collision", [False, True])
+@pytest.mark.parametrize(("collision", "interrupt"), [(False, False), (True, False), (False, True)])
 def test_expense_loopback(
-    homes: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, collision: bool
+    homes: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    collision: bool,
+    interrupt: bool,
 ) -> None:
     source, home = homes
     monkeypatch.chdir(source)
@@ -101,7 +107,90 @@ def test_expense_loopback(
             )
             assert pair
             key = pair["key"]
-            grant, data = approve_checkpoint(broker, origin, node, key)
+            # Lose the response after the real server commits, then retry in this process.
+            lost = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    "-c",
+                    """
+import json, os, sys
+from unittest.mock import patch
+from simbox.examples.expenses.mesh import approve_checkpoint, mesh_exchange
+from simbox.fabric.handoff import digest
+
+def drop(*args):
+    result = mesh_exchange(*args)
+    proof = [digest(result["session_id"].encode()), result["lease_generation"]]
+    print(json.dumps(proof), flush=True)
+    os._exit(42)
+
+with patch("simbox.examples.expenses.mesh.mesh_exchange", drop):
+    approve_checkpoint(None, *json.load(sys.stdin))
+""",
+                ],
+                input=json.dumps([origin, node, key]).encode(),
+                env=dict(os.environ, LC_ALL="C", PYTHONPATH=str(Path(simbox.__file__).parents[1])),
+                capture_output=True,
+                timeout=20,
+            )
+            assert lost.returncode == 42 and not lost.stderr
+            attempt = source / "establish.attempt"
+            pending = attempt.read_bytes()
+            assert key.encode() not in pending
+            assert attempt.stat().st_mode & 0o7777 == 0o600
+            with patch("simbox.examples.expenses.mesh.mesh_exchange") as send:
+                for target, name, token in (
+                    (origin, node, "a" * 32),
+                    (origin, "different", key),
+                    ("http://127.0.0.1:1", node, key),
+                ):
+                    with pytest.raises(MeshOperationError, match="invalid_attempt"):
+                        approve_checkpoint(broker, target, name, token)
+                assert attempt.read_bytes() == pending
+                attempt.chmod(0o644)
+                with pytest.raises(MeshOperationError):
+                    approve_checkpoint(broker, origin, node, key)
+                attempt.chmod(0o600)
+                for bad in (b"0" * 96, b"x" * 4097, b""):
+                    attempt.write_bytes(bad)
+                    with pytest.raises(MeshOperationError):
+                        approve_checkpoint(broker, origin, node, key)
+                attempt.unlink()
+                attempt.symlink_to("approved.sha256")
+                with pytest.raises(OSError, match="establish") as unsafe:
+                    approve_checkpoint(broker, origin, node, key)
+                assert unsafe.value.errno == errno.ELOOP
+                attempt.unlink()
+                write(attempt, pending.decode())
+                send.assert_not_called()
+
+            def competing_call(*args: Any) -> dict[str, Any]:
+                with pytest.raises(MeshOperationError, match="producer_busy"):
+                    approve_checkpoint(broker, origin, node, key)
+                return mesh_exchange(*args)
+
+            with patch("simbox.examples.expenses.mesh.mesh_exchange", competing_call):
+                if interrupt:
+                    with patch.object(
+                        broker, "approve_expense_handoff", side_effect=TimeoutError
+                    ) as issue:
+                        with pytest.raises(TimeoutError):
+                            approve_checkpoint(broker, origin, node, key)
+                        with pytest.raises(MeshOperationError, match="invalid_attempt"):
+                            approve_checkpoint(broker, origin, node, key)
+                        issue.assert_called_once()
+                    return
+                grant, data = approve_checkpoint(broker, origin, node, key)
+            with patch.object(broker, "approve_expense_handoff") as duplicate:
+                with pytest.raises(MeshOperationError, match="invalid_attempt"):
+                    approve_checkpoint(broker, origin, node, key)
+                duplicate.assert_not_called()
+            session = json.loads(data)["session"]
+            assert json.loads(lost.stdout) == [
+                digest(session["session_id"].encode()),
+                session["lease_generation"],
+            ]
             req = grant.request
             assert req["version"] == 2
             assert len(data) <= 8192

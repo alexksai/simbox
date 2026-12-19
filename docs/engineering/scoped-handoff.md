@@ -422,6 +422,20 @@ atomic_write_bytes(worker / "worker.json", bundle, mode=0o600)
 pins = origin, request["op_id"], request["request_digest"], digest(bundle)
 ```
 
+If the establish reply is lost, repeat only the approval call in the same
+private producer directory, even from a new process. Keep the broker origin,
+node, pairing key, approved archive and TTL unchanged. The operator stores
+one pending session ID and an authentication tag in `establish.attempt`
+(mode 0600). A concurrent call fails immediately. The retry uses the same
+lease and never requests takeover.
+
+The operator marks the attempt consumed before requesting a grant. If grant
+creation or bundle delivery is interrupted, reconcile the operation locally
+with the broker and revoke any outstanding grant before starting over.
+To abandon a pending attempt, retire the dedicated pairing locally and use
+a fresh pairing and producer directory. Never copy, reset or restore the
+attempt file. It cannot recover a lost bundle.
+
 Keep the server and socket alive. Supply the four nonsecret worker pins
 through a trusted channel. Keep the enrollment key and worker credential
 inside private provisioning. Give each caller only the role needed for
