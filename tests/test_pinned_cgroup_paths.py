@@ -20,6 +20,7 @@ UUID = "00000000-1111-2222-3333-444444444444"
     "case",
     [
         "mixed",
+        "namespace",
         "alias",
         "refreeze",
         "recovery",
@@ -54,6 +55,10 @@ def test_pinned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
             (proc / str(pid) / "cgroup").write_text(
                 f"7:cpu,cpuacct:/legacy.slice\n0::/{group.name}\n1:name=systemd:/\n"
             )
+    if case == "namespace":
+        (proc / str(ids[1]) / "cgroup").write_text(
+            f"7:cpu,cpuacct:/../../legacy.slice\n0::/{group.name}\n1:name=systemd:/..\n"
+        )
     if case != "mixed":
         alias = tmp_path / "alias"
         alias.symlink_to(cg)
@@ -150,6 +155,11 @@ def test_pinned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
         "0::/a\n0::/b",
         "0::/a\ngarbage",
         "0::/a\n1::/b",
+        "0::/a\n01:cpu:/../b",
+        "0::/a\n1:cpu,:/../b",
+        "0::/a\n1:cpu:/..//b",
+        "1:cpu:/../b\n0::/../a",
+        "1:cpu:/../b\n0::/a\n0::/b",
         "0::/a\n0:cpu:/b",
         "0::/a\n\n",
         "0::/a\r\n",
@@ -169,3 +179,40 @@ def test_invalid_membership(tmp_path: Path, data: str) -> None:
     folder.mkdir()
     (folder / "cgroup").write_text(data)
     assert freeze.read_proc_cgroup_v2_relpath(123, proc_root=tmp_path) is None
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_unrelated_hybrid_process_during_scope_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ambiguous: bool
+) -> None:
+    proc = tmp_path / "proc"
+    monkeypatch.setattr(freeze, "_probe_pid_liveness_independent", lambda _pid: "live")
+    anchor, helper, unrelated = [
+        pid for pid in range(70001, 70006) if pid not in {os.getpid(), os.getppid()}
+    ][:3]
+    for pid in (anchor, helper, unrelated):
+        folder = proc / str(pid)
+        folder.mkdir(parents=True)
+        (folder / "status").write_text(f"Uid:\t{os.geteuid()}\nThreads:\t1\n")
+        (folder / "stat").write_text(f"{pid} (sim) S " + "0 " * 16 + "1 0 555\n")
+        (folder / "cgroup").write_text("0::/x86sim-phone.scope\n")
+        (folder / "environ").write_bytes(b"LANG=C\0")
+        (folder / "cmdline").write_bytes(b"/opt/x86sim/linux/simaudio\0")
+    (proc / str(anchor) / "cmdline").write_bytes(
+        f"/var/device-a64-phone/simhost\0{UUID}\0".encode()
+    )
+    (proc / str(unrelated) / "cmdline").write_bytes(b"sleep\0")
+    (proc / str(unrelated) / "cgroup").write_text(
+        "1:cpu:/../../other\n0::/other\n" + ("0::/duplicate\n" if ambiguous else "")
+    )
+
+    def discover() -> list[tuple[int, int]]:
+        return freeze.discover_device_pids("phone", expected_uuid=UUID, proc_root=proc)
+
+    if ambiguous:
+        with pytest.raises(
+            freeze.FreezeIdentityMismatchError, match="cannot verify dedicated scope"
+        ):
+            discover()
+    else:
+        assert discover() == [(anchor, 555), (helper, 555)]

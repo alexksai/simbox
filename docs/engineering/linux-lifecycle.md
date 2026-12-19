@@ -51,7 +51,9 @@ For normal pinned thaw only, the runner can release a childless scope when
 Every omitted PID must still be readable as an unreaped zombie (state `Z`,
 one thread). A listed zombie or a leader with surviving threads blocks thaw.
 For every recorded PID, the runner checks real UID, start time and state
-around an exact match of the unified cgroup path. It repeats these checks
+around an exact match of the unified cgroup path. On hybrid hosts, valid v1
+rows may contain `..` relative to a cgroup namespace root. Only the single
+unified path is used for discovery and thaw. The runner repeats these checks
 after reading membership. Missing, reaped, moved or ambiguous identities
 block the write. A successful thaw retires the full record. The immediate
 refreeze discovers its own targets. No check here establishes why a prior

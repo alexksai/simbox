@@ -1566,12 +1566,15 @@ def _read_proc_cgroup_v2_relpath(
         if len(fields) != 3 or _has_control_chars(line):
             return None
         hierarchy, controllers, path = fields
-        if hierarchy in seen or not path.startswith("/") or ".." in path:
+        if hierarchy in seen or not path.startswith("/"):
             return None
         if path != "/" and any(part in {"", "."} for part in path[1:].split("/")):
             return None
         seen.add(hierarchy)
         if hierarchy == "0" and not controllers:
+            # Only the unified path is used. A v1 namespace may report /../ peers.
+            if ".." in path:
+                return None
             unified = path
             continue
         if not re.fullmatch(r"[1-9][0-9]*", hierarchy):
