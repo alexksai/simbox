@@ -43,6 +43,8 @@ def compare(base: int, candidate: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
+            "-I",
+            "-S",
             str(SCRIPT),
             "--baseline",
             str(base),
@@ -54,7 +56,7 @@ def compare(base: int, candidate: int) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=15,
-        env={**os.environ, "LC_ALL": "C", "PYTHONPATH": str(SCRIPT.parents[1] / "src")},
+        env={**os.environ, "LC_ALL": "C"},
     )
 
 

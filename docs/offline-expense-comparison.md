@@ -53,8 +53,8 @@ After reconnecting each client, run the first command. Retry sync on both client
 and run the second command. The step labels describe actions you have already taken.
 
 ```bash
-PYTHONPATH=src python scripts/compare_expenses.py --baseline 8765 --candidate 8766 --step reconnect
-PYTHONPATH=src python scripts/compare_expenses.py --baseline 8765 --candidate 8766 --step retry
+python scripts/compare_expenses.py --baseline 8765 --candidate 8766 --step reconnect
+python scripts/compare_expenses.py --baseline 8765 --candidate 8766 --step retry
 ```
 
 Both services must return a JSON array with a Content-Length of at most 64 KiB.

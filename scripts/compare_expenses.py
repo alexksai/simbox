@@ -8,7 +8,12 @@ import signal
 import sys
 from decimal import InvalidOperation
 from http.client import HTTPException
+from pathlib import Path
 from types import FrameType
+
+# Keep the checkout command usable without installing Simbox.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from simbox.examples.expenses.compare import EXPECTED as EXPECTED
 from simbox.examples.expenses.compare import first_difference, read_history
