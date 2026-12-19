@@ -15,6 +15,12 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 INTERNET = "android.permission.INTERNET"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_bash_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Noninteractive Bash reads this file before build.sh, including via its shebang.
+    monkeypatch.delenv("BASH_ENV", raising=False)
+
+
 def test_only_handoff_declares_camera_and_enables_debugging() -> None:
     ordinary = ET.parse(ROOT / "AndroidManifest.xml").getroot()  # noqa: S314 - checked-in fixture
     debug = ET.parse(ROOT / "handoff/AndroidManifest.xml").getroot()  # noqa: S314 - checked-in fixture
