@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
+import tarfile
 from pathlib import Path
 from typing import Any
 
 from simbox.core.fs import fsync_dir_strict, read_bounded_regular_bytes, try_rename_noreplace
 from simbox.fabric.expense_handoff import PACKAGE, ExpenseApproval, verified_expenses
 from simbox.fabric.handoff import digest, reject, validate_request
-from simbox.fabric.simstate import load_simstate
+from simbox.fabric.simstate import SimstateFixture
 from simbox.fabric.state_fork import fork_simstate
 from simbox.paths import SimboxPaths
 
@@ -33,7 +35,7 @@ def _walk(
     tree: dict[str, Any],
     records: dict[str, list[int]],
     *,
-    publish: bool = False,
+    publish: dict[str, str] | None = None,
     remove: bool = False,
     prefix: str = "",
 ) -> None:
@@ -54,6 +56,15 @@ def _walk(
                 or (not children and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))
             ):
                 reject("unsafe_fork")
+            if publish is not None and key in publish:
+                parent = key == "parent.simstate"
+                limit = 16384 if parent else 4096
+                if info.st_size > limit:
+                    reject("parent_mismatch" if parent else "child_mismatch")
+                with os.fdopen(child, "rb", closefd=False) as stream:
+                    data = stream.read(limit + 1)
+                if len(data) != info.st_size or digest(data) != publish[key]:
+                    reject("parent_mismatch" if parent else "child_mismatch")
             identity = [info.st_dev, info.st_ino]
             if remove:
                 if records.get(key) != identity:
@@ -62,18 +73,18 @@ def _walk(
                 records[key] = identity
             if children:
                 _walk(child, children, records, publish=publish, remove=remove, prefix=key + "/")
-            if remove:
-                if not os.path.samestat(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
-                    reject("fork_replaced")
-                if children:
-                    os.rmdir(name, dir_fd=fd)
-                else:
-                    os.unlink(name, dir_fd=fd)
-            elif publish:
+            if publish is not None:
                 os.fchmod(
                     child, 0o700 if children else (0o400 if name == "parent.simstate" else 0o600)
                 )
                 os.fsync(child)
+            if not os.path.samestat(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                reject("fork_replaced")
+            if remove:
+                if children:
+                    os.rmdir(name, dir_fd=fd)
+                else:
+                    os.unlink(name, dir_fd=fd)
         finally:
             os.close(child)
     os.fsync(fd)
@@ -90,6 +101,14 @@ def create_expense_fork(
     with verified_expenses(
         paths, seed, expected=approval.identity, expected_sha256=approval.archive_sha256
     ) as staged:
+        # The seed now matches the local reconstruction byte for byte. Read
+        # its manifest directly so a replaced path cannot supply the pins.
+        with tarfile.open(fileobj=io.BytesIO(seed), mode="r:gz") as archive:
+            manifest = archive.extractfile("state.json")
+            if manifest is None:
+                reject("parent_mismatch")
+            with manifest:
+                fixture = SimstateFixture.from_dict(json.load(manifest))
         if try_rename_noreplace(staged, parent) is not True:
             reject("parent_unavailable")
     fsync_dir_strict(slot)
@@ -101,23 +120,25 @@ def create_expense_fork(
         expected_bundle_id=PACKAGE,
         expected_platform="android",
     )
-    fixture = load_simstate(parent)
-    if (
-        digest(read_bounded_regular_bytes(parent, 16384)) != approval.archive_sha256
-        or fixture.state_id != fork.parent_state_id
-    ):
+    if fixture.state_id != fork.parent_state_id:
         reject("parent_mismatch")
+    expected = {"parent.simstate": approval.archive_sha256}
     for name in _DOCUMENTS:
         member = "files/Documents/" + name
-        if digest(
-            read_bounded_regular_bytes(fork.workspace / member, 4096)
-        ) != fixture.member_hashes.get(member):
-            reject("child_mismatch")
+        expected["state-forks/coffee/" + member] = fixture.member_hashes[member]
     fd = os.open(slot, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         records = {"": [info.st_dev, info.st_ino]}
-        _walk(fd, _TREE, records, publish=True)
+        if info.st_uid != os.geteuid():
+            reject("unsafe_fork")
+        _walk(fd, _TREE, records, publish=expected)
+        # Recheck even the earliest entries after publication. This still
+        # requires same-UID consumers to respect the operation lock.
+        current = {"": records[""]}
+        _walk(fd, _TREE, current)
+        if current != records or not os.path.samestat(info, slot.lstat()):
+            reject("fork_replaced")
         return records
     finally:
         os.close(fd)

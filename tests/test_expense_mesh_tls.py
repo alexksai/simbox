@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,11 +122,17 @@ def test_expense_tls(
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        try:
+        with ExitStack() as cleanup:
             broker = server.mesh
+            if broker:
+                cleanup.callback(broker.close)
+            cleanup.callback(thread.join, 5)
+            cleanup.callback(server.shutdown)
+            cleanup.callback((home / "worker.json").unlink, missing_ok=True)
             assert broker
             origin = f"https://127.0.0.1:{server.server_port}"
             node = "demo-linux"
+            cleanup.callback(broker.revoke_node, node)
             manifest = NodeCapabilityManifest(
                 node,
                 BackendKind.LINUX_X86SIM,
@@ -194,11 +201,3 @@ def test_expense_tls(
                     else:
                         assert not slot.exists()
             broker.handoff(req, grant.control, "revoke")
-        finally:
-            if server.mesh:
-                server.mesh.revoke_node("demo-linux")
-            (home / "worker.json").unlink(missing_ok=True)
-            server.shutdown()
-            thread.join(5)
-            if server.mesh:
-                server.mesh.close()
