@@ -108,9 +108,19 @@ may already have accepted the pending ID, so retry with the same service.
 Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, and accepts JSON `POST /expenses`. Retrying an identical payload succeeds without adding a duplicate (HTTP 200). Reusing an ID with a different payload returns HTTP 409. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
 
 ```sh
-python3 service.py --port 0
-# Or from an installed wheel, outside the checkout
 python -I -m simbox.examples.expenses.service --port 0
+```
+
+The command above uses the installed wheel and works outside the checkout.
+For a standalone server, copy just `service.py` from this directory and run
+`python3 -I -S service.py --port 0` with the Python standard library alone.
+
+When changing the service, edit the packaged module and refresh the standalone
+copy from the repository root. The parity test checks that both files match byte for byte.
+
+```sh
+cp src/simbox/examples/expenses/service.py examples/offline-expenses/service.py
+python -m pytest tests/test_expense_service_parity.py
 ```
 
 The service prints the selected port. The APK connects to 127.0.0.1 on port 8765. Use ADB to map that device port to the selected host port.
