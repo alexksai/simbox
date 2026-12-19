@@ -43,4 +43,10 @@ def test_seed_and_reduced_http_replay(tmp_path: Path) -> None:
         assert control["retries"] == [None] * 5
         assert control["failure_rate"] == 0
 
-    assert run(2, "broken", "--order", "upgrade", "upgrade")["status"] == "incomplete"
+    incomplete = run(2, "broken", "--order", "upgrade", "upgrade")
+    assert incomplete["status"] == "incomplete"
+    assert "events must be unique" in incomplete["error"]
+
+    retries = run(2, "broken", "--seed", "1", "--retries", "0")
+    assert retries["status"] == "incomplete"
+    assert "retries must be an integer between 1 and 100" in retries["error"]

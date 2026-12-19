@@ -78,7 +78,16 @@ def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
             uncontrolled_inputs=UNCONTROLLED,
         )
     except (SimboxError, OSError, HTTPException, ValueError, InvalidOperation) as exc:
-        sys.stdout.write(json.dumps({"error": type(exc).__name__, "status": "incomplete"}) + "\n")
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "error": str(exc),
+                    "type": type(exc).__name__,
+                    "status": "incomplete",
+                }
+            )
+            + "\n"
+        )
         return 2
     sys.stdout.write(
         json.dumps(

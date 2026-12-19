@@ -189,7 +189,13 @@ def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
         RecursionError,
     ) as exc:
         json.dump(
-            {"ok": False, "type": type(exc).__name__, "error": "incomplete experiment"}, sys.stdout
+            {
+                "ok": False,
+                "type": type(exc).__name__,
+                "error": str(exc),
+                "status": "incomplete",
+            },
+            sys.stdout,
         )
         return 2
     json.dump(report, sys.stdout, sort_keys=True)

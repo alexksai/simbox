@@ -114,6 +114,29 @@ def test_pinned_workers(tmp_path: Path) -> None:
     assert source.read_bytes() == original
 
 
+def test_checkpoint_validation_error_is_reported(tmp_path: Path) -> None:
+    source = tmp_path / "input.simstate"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.bisect_expenses",
+            "--checkpoint",
+            str(source),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": "src", "SIMBOX_HOME": str(tmp_path / "home")},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 2
+    report = json.loads(result.stdout)
+    assert report["status"] == "incomplete"
+    assert report["error"] == "checkpoint and SHA-256 must be supplied together"
+
+
 @pytest.mark.parametrize(
     "fault",
     [
