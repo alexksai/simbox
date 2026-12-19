@@ -18,9 +18,14 @@ def main() -> int:
         action="store_true",
         help="simulate unavailable refund lookup after restart",
     )
+    parser.add_argument(
+        "--processes",
+        action="store_true",
+        help="run each synthetic client in its own local process",
+    )
     args = parser.parse_args()
     try:
-        result = compare(unavailable=args.unavailable)
+        result = compare(unavailable=args.unavailable, processes=args.processes)
     except (SimboxError, HTTPException, OSError, ValueError) as exc:
         result = {"ok": False, "type": type(exc).__name__, "error": "Cancellation run incomplete."}
     sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")

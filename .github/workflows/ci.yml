@@ -125,6 +125,7 @@ jobs:
           /tmp/simbox-wheel-venv/bin/python -I -m simbox.examples.handoff_worker --help
           /tmp/simbox-wheel-venv/bin/python -I -m simbox.examples.handoff_reviewer --help
           SIMBOX_HOME="$RUNNER_TEMP/cancellation" /tmp/simbox-wheel-venv/bin/python -I -m simbox.examples.cancellation
+          SIMBOX_HOME="$RUNNER_TEMP/cancellation" /tmp/simbox-wheel-venv/bin/python -I -m simbox.examples.cancellation --processes
           /tmp/simbox-wheel-venv/bin/simbox --help >/dev/null
           /tmp/simbox-wheel-venv/bin/simbox acceptance --help >/dev/null
           /tmp/simbox-wheel-venv/bin/simbox completion bash | bash -n
