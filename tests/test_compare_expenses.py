@@ -54,7 +54,7 @@ def compare(base: int, candidate: int) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=15,
-        env={**os.environ, "LC_ALL": "C"},
+        env={**os.environ, "LC_ALL": "C", "PYTHONPATH": str(SCRIPT.parents[1] / "src")},
     )
 
 
