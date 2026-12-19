@@ -753,8 +753,9 @@ class _DeployRequestHandler(http.server.BaseHTTPRequestHandler):
     server: SimboxDeployServer
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Never log a rejected handoff URL, even if a client misplaced a credential.
-        if getattr(self, "path", "").startswith("/api/mesh/handoff"):
+        # Match both origin-form and absolute-form targets, including rejected
+        # requests logged before the HTTP parser has populated self.path.
+        if "/api/mesh/handoff" in getattr(self, "requestline", ""):
             logger.info("%s - handoff request", self.address_string())
             return
         logger.info("%s - " + format, self.address_string(), *args)

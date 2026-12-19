@@ -1159,6 +1159,19 @@ class TestScopedHandoff:
             assert final == self.cli(path, "events", self.a.view, "--after", "3")
             assert final["cleanup"] == "completed"
 
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_rejected_handoff_url_is_redacted(
+        self, caplog: pytest.LogCaptureFixture, absolute: bool
+    ) -> None:
+        caplog.set_level("INFO", logger="simbox.deploy")
+        target = "/api/mesh/handoff?credential=rejected-query-marker"
+        if absolute:
+            target = self.origin + target
+        status, _ = _http_json(self.server.server_port, "POST", target)
+        assert status == 404
+        assert "rejected-query-marker" not in caplog.text
+        assert "handoff request" in caplog.text
+
     def test_browser_refusals(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level("INFO", logger="simbox.deploy")
         self.login()
@@ -1176,15 +1189,14 @@ class TestScopedHandoff:
                 self.browser(
                     "fork", self.a.fork, status=status, headers={**self.headers, name: value}
                 )
-            assert (
-                _http_json(
+            for prefix in ("", self.origin):
+                status, _ = _http_json(
                     self.server.server_port,
                     "POST",
-                    "/api/mesh/handoff?rejected-query-marker",
+                    prefix + "/api/mesh/handoff?rejected-query-marker",
                     headers=self.headers,
-                )[0]
-                == 404
-            )
+                )
+                assert status == 404
             for secret in (self.a.view, self.a.control, self.a.worker, other.fork, "", "a" * 32):
                 self.browser("fork", secret, status=403)
             for extra in (

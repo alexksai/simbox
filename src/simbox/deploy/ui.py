@@ -377,7 +377,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
     container.appendChild(box);
   }
 
-  async function apiFetch(path, opts) {
+  async function apiFetch(path, opts, isCurrent = () => true) {
     const headers = Object.assign(
       { "X-Simbox-Request": "1" },
       (opts && opts.headers) || {}
@@ -391,11 +391,16 @@ CONSOLE_HTML = """<!DOCTYPE html>
       error: "HTTP " + resp.status,
     }));
     if (resp.status === 401) {
-      showAuth();
+      if (isCurrent()) showAuth();
       throw new Error(data.error || "Authentication required");
     }
     if (!resp.ok || data.ok === false) {
-      throw new Error(data.error || ("Request failed (HTTP " + resp.status + ")"));
+      const error = new Error(data.error || ("Request failed (HTTP " + resp.status + ")"));
+      if ((resp.status === 400 || resp.status === 403) &&
+          data.ok === false && data.type === "MeshOperationError") {
+        error.brokerCode = data.code;
+      }
+      throw error;
     }
     return data;
   }
@@ -404,6 +409,21 @@ CONSOLE_HTML = """<!DOCTYPE html>
   let handoffId = 0;
   if (handoff) {
     const key = $("handoff-key"), output = $("handoff-result"), after = $("handoff-after");
+    // Only definite refusals have a message. Never render raw error details.
+    const refusals = new Map([
+      ["grant_revoked", "Access revoked or expired."],
+      ["permission_denied", "Permission denied. Check the role credential."],
+      ["unknown_run", "Unknown operation."],
+      ["invalid_cursor", "Invalid cursor. Resume events from zero."],
+      ["still_active", "Fork still active. Check events before cleanup."],
+      ["unavailable_seed", "The approved seed is unavailable."],
+      ["broker_restarting", "The broker is restarting."],
+      ["request_mismatch", "The request differs from the approved operation."],
+      ["project_mismatch", "The project differs from the approved operation."],
+      ["target_mismatch", "The target differs from the approved operation."],
+      ["digest_mismatch", "The approved digest does not match."],
+      ["invalid_request", "Invalid request. Check the approved operation ID."]
+    ]);
     const describe = state => ["queued", "dispatched"].includes(state)
       ? "pending (" + state + ")"
       : state === "uncertain" ? "uncertain — inspect before retry" : state;
@@ -421,7 +441,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
         const {result} = await apiFetch("/api/mesh/handoff", {
           method: "POST", redirect: "error", headers: {"Content-Type": "application/json"},
           body: JSON.stringify(payload)
-        });
+        }, () => id === handoffId);
         if (id !== handoffId) return;
         output.textContent = [
           result.request.op_id + " · " +
@@ -431,9 +451,11 @@ CONSOLE_HTML = """<!DOCTYPE html>
           ...result.events.map(e => e.cursor + " " + e.phase + " " + e.state)
         ].join("\\n");
         after.value = result.cursor;
-      } catch {
+      } catch (error) {
         if (id !== handoffId) return;
-        output.textContent = "Unconfirmed. Check access and resume events.";
+        const reason = refusals.get(error?.brokerCode);
+        output.textContent = reason ? "Refused. " + reason
+          : "Unconfirmed. Check access and resume events.";
       } finally {
         if (id === handoffId) controls.forEach(el => el.disabled = false);
       }
