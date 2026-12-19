@@ -43,6 +43,8 @@ def compare(base: int, candidate: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
+            "-I",
+            "-S",
             str(SCRIPT),
             "--baseline",
             str(base),
