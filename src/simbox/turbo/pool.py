@@ -1216,6 +1216,49 @@ def _strict_members(
     }
 
 
+def _thaw_cgroup(
+    record: FrozenDeviceRecord,
+    clean_dev: str,
+    expected_cgroup: tuple[Path, int, int] | None,
+    proc_root: Path | None,
+    cgroup_root: Path | None,
+    *,
+    normal_thaw: bool,
+    mark_delivery_possible: Callable[[], None],
+) -> bool:
+    """Return False only for a confirmed gone, unpinned cgroup."""
+    if not record.cgroup_freeze_file:
+        raise IphoneBridgeError(
+            f"Corrupted cgroup freeze state for {clean_dev!r}: missing cgroup path"
+        )
+    expected_id = (
+        (record.cgroup_dev, record.cgroup_ino)
+        if record.cgroup_dev is not None and record.cgroup_ino is not None
+        else None
+    )
+    if expected_cgroup is None:
+        mark_delivery_possible()
+    try:
+        options = _strict_members(
+            expected_cgroup, record, proc_root, normal_thaw=normal_thaw, cgroup_root=cgroup_root
+        )
+        if expected_cgroup is not None:
+            options["before_write"] = mark_delivery_possible
+        _write_cgroup_freeze_value(
+            Path(record.cgroup_freeze_file),
+            "0",
+            device_name=clean_dev,
+            cgroup_root=cgroup_root,
+            expected_identity=expected_id,
+            **options,
+        )
+    except _CgroupGoneError:
+        if expected_cgroup is not None:
+            raise
+        return False
+    return True
+
+
 def _refreeze_cgroup_after_unlink_error(
     freeze_file: Path,
     *,
@@ -3116,74 +3159,60 @@ class TurboPoolMixin(TurboAutomationMixin):
                 prior_intent_active = _index_thaw_intents(freeze_dir).guards(
                     state_file, record, raw_state_bytes
                 )
-                intent_path = _write_thaw_intent(
-                    freeze_dir,
-                    clean_dev=clean_dev,
-                    state_file=state_file,
-                    record_sha256=record_sha256,
-                    record_fingerprint=record_fp,
-                    device_uuid=record.device_uuid,
-                )
-                if record.method == "cgroup_v2":
-                    if not record.cgroup_freeze_file:
-                        if not prior_intent_active:
-                            _restore_prior_thaw_intent_or_clear(
-                                freeze_dir,
-                                clean_dev,
-                                intent_path,
-                                exclude_name=state_file.name,
-                                drop_fp=record_fp,
-                                drop_sha256=record_sha256,
-                            )
-                        raise IphoneBridgeError(
-                            f"Corrupted cgroup freeze state for {clean_dev!r}: missing cgroup path"
-                        )
-                    expected_id = (
-                        (record.cgroup_dev, record.cgroup_ino)
-                        if record.cgroup_dev is not None and record.cgroup_ino is not None
-                        else None
+
+                def mark_delivery_possible() -> None:
+                    nonlocal call_left_running
+                    call_left_running = None
+
+                intent_path: Path | None = None
+                try:
+                    intent_path = _write_thaw_intent(
+                        freeze_dir,
+                        clean_dev=clean_dev,
+                        state_file=state_file,
+                        record_sha256=record_sha256,
+                        record_fingerprint=record_fp,
+                        device_uuid=record.device_uuid,
                     )
-                    try:
-                        call_left_running = None
-                        _write_cgroup_freeze_value(
-                            Path(record.cgroup_freeze_file),
-                            "0",
-                            device_name=clean_dev,
-                            cgroup_root=cgroup_root,
-                            expected_identity=expected_id,
-                            **_strict_members(
-                                expected_cgroup,
-                                record,
-                                proc_root,
-                                normal_thaw=not (
-                                    prior_intent_active
-                                    or record.thaw_recovery_needed
-                                    or (expected_record and expected_record.thaw_recovery_needed)
-                                ),
-                                cgroup_root=cgroup_root,
+                    if record.method == "cgroup_v2":
+                        cgroup_unfrozen = _thaw_cgroup(
+                            record,
+                            clean_dev,
+                            expected_cgroup,
+                            proc_root,
+                            cgroup_root,
+                            normal_thaw=not (
+                                prior_intent_active
+                                or record.thaw_recovery_needed
+                                or (expected_record and expected_record.thaw_recovery_needed)
                             ),
+                            mark_delivery_possible=mark_delivery_possible,
                         )
-                        cgroup_unfrozen = True
-                        call_left_running = True
-                        self.last_thaw_left_running = True
-                    except (SimboxError, OSError) as exc:
-                        call_left_running = False
-                        if isinstance(exc, _CgroupGoneError) and expected_cgroup is None:
-                            # Only unpinned callers may retire a confirmed gone cgroup.
-                            cgroup_unfrozen = False
-                            stale_record_retired = True
-                        else:
-                            if not prior_intent_active:
-                                _restore_prior_thaw_intent_or_clear(
-                                    freeze_dir,
-                                    clean_dev,
-                                    intent_path,
-                                    exclude_name=state_file.name,
-                                    drop_fp=record_fp,
-                                    drop_sha256=record_sha256,
-                                )
-                            raise
-                else:
+                        stale_record_retired = not cgroup_unfrozen
+                        call_left_running = cgroup_unfrozen
+                        self.last_thaw_left_running = cgroup_unfrozen
+                except BaseException as exc:
+                    # An interrupt can land after publishing intent but before
+                    # its path returns. Keep the guard once delivery is possible.
+                    unused_intent = (
+                        intent_path is not None
+                        if isinstance(exc, (SimboxError, OSError))
+                        else expected_cgroup is not None and call_left_running is False
+                    )
+                    if not unused_intent:
+                        raise
+                    call_left_running = False
+                    if not prior_intent_active:
+                        _restore_prior_thaw_intent_or_clear(
+                            freeze_dir,
+                            clean_dev,
+                            intent_path,
+                            exclude_name=state_file.name,
+                            drop_fp=record_fp,
+                            drop_sha256=record_sha256,
+                        )
+                    raise
+                if record.method != "cgroup_v2":
                     maybe_resumed_pids: list[tuple[int, int]] = []
 
                     def _mark_uncertain_before_first_signal() -> None:

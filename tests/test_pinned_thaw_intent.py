@@ -6,16 +6,20 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from simbox.errors import IphoneBridgeError
 from simbox.paths import SimboxPaths
-from simbox.turbo import FrozenDeviceRecord, NativeTurboClient, pool
+from simbox.turbo import FrozenDeviceRecord, NativeTurboClient, freeze, pool
 
 
 @pytest.mark.parametrize("prior", ["none", "active", "older-copy", "recovery"])
-def test_missing_pinned_control_before_thaw(tmp_path: Path, prior: str) -> None:
+@pytest.mark.parametrize("stage", ["missing", "intent", "identity", "syscall", "after"])
+def test_pinned_thaw_intent(
+    tmp_path: Path, prior: str, stage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     paths = SimboxPaths(tmp_path / "home")
     client = NativeTurboClient(paths=paths)
     journal = paths.native_freeze_dir
@@ -75,11 +79,49 @@ def test_missing_pinned_control_before_thaw(tmp_path: Path, prior: str) -> None:
             expected_cgroup=pin,
         )
 
-    with pytest.raises(pool.CgroupGoneError) as failure:
-        thaw()
+    if stage == "missing":
+        with pytest.raises(pool.CgroupGoneError) as failure:
+            thaw()
+        assert not control.exists()
+        assert getattr(failure.value, "thaw_left_running", None) is False
+    else:
+        control.write_text("1\n")
+        interrupt = KeyboardInterrupt()
+        original_write = os.write
+        original_intent = pool._write_thaw_intent
+
+        def interrupt_intent(*args: Any, **kwargs: Any) -> None:
+            original_intent(*args, **kwargs)
+            raise interrupt
+
+        def interrupt_identity(*args: object, **kwargs: object) -> None:
+            raise interrupt
+
+        def interrupt_write(fd: int, payload: bytes) -> int:
+            if payload != b"0\n" or not os.path.samestat(os.fstat(fd), control.stat()):
+                return original_write(fd, payload)
+            if stage == "after":
+                original_write(fd, payload)
+            raise interrupt
+
+        with monkeypatch.context() as patch:
+            if stage == "intent":
+                patch.setattr(pool, "_write_thaw_intent", interrupt_intent)
+            elif stage == "identity":
+                patch.setattr(freeze, "_open_dedicated_cgroup_handles", interrupt_identity)
+            else:
+                patch.setattr(os, "write", interrupt_write)
+            with pytest.raises(KeyboardInterrupt) as caught:
+                thaw()
+        assert caught.value is interrupt
+        assert control.read_text() == ("0\n" if stage == "after" else "1\n")
+        if stage in {"syscall", "after"}:
+            assert getattr(interrupt, "thaw_left_running", False) is None
+            assert state.read_bytes() == raw
+            assert pool._index_thaw_intents(journal).guards(state, record, raw)
+            return
+        assert getattr(interrupt, "thaw_left_running", None) is False
     assert state.read_bytes() == raw
-    assert not control.exists()
-    assert getattr(failure.value, "thaw_left_running", None) is False
     index = pool._index_thaw_intents(journal)
     if prior in {"active", "older-copy"}:
         assert copy.read_bytes() == old_raw
