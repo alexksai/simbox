@@ -1,6 +1,18 @@
 # Check older expense clients before an API change
 
-Run from the checkout root with Python 3.12 or later on Linux.
+With the wheel installed on Linux, run each command from any directory.
+
+```sh
+python -I -m simbox.examples.expenses matrix --candidate broken  # exits 1
+python -I -m simbox.examples.expenses matrix --candidate fixed   # exits 0
+```
+
+In the broken report, `comparison["open-expense"]` maps `101` to `affected`
+and `202` to `unaffected`. Both are `unaffected` with the fix. Missing or
+conflicting evidence yields `untested`. The two retained JSON contracts
+simulate client reads. No APK is installed or executed.
+
+From the checkout root with Python 3.12 or later, use the same runner.
 
 ```sh
 python -m scripts.client_matrix --candidate broken  # exits 1
@@ -10,7 +22,7 @@ python -m scripts.client_matrix --candidate fixed   # exits 0
 Each command checks two synthetic client contracts against the known-good
 `stable` API and the selected proposal. Each build and API pair gets its own
 disposable HTTP server on 127.0.0.1 with the same coffee expense. The revision
-names identify variants in the script. The JSON fixtures select the field each
+names identify variants in the runner. The JSON fixtures select the field each
 client reads for the price in cents. The runner verifies their SHA-256 digests
 against the supported roster before use.
 
