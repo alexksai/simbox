@@ -1108,7 +1108,7 @@ class TestScopedHandoff:
         return body.get("result", body)
 
     def test_private_cli_worker_lifecycle(self) -> None:
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
             path = Path(root) / "s"
             schema = self.cli(path, "discover")
             assert schema["fixture"] == "synthetic-counter-v1"
@@ -1143,7 +1143,7 @@ class TestScopedHandoff:
                 assert done == self.status(page["cursor"]) and done["cleanup"] == "completed"
 
     def test_private_cli_denials(self) -> None:
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
             path = Path(root) / "s"
             with serve_private_handoff(path, self.broker, self.req) as server:
                 for key in (
@@ -1171,7 +1171,7 @@ class TestScopedHandoff:
         self.submit()
         snapshot = self.status()
         event = snapshot["events"][0]
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
             path = Path(root) / "s"
             with serve_private_handoff(path, self.broker, self.req):
                 for bad in (
@@ -1187,7 +1187,10 @@ class TestScopedHandoff:
                         self.cli(path, "events", self.a.view, error="invalid_response")
 
     def test_private_cli_refuses_untrusted_listener(self) -> None:
-        with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:
+        with (
+            tempfile.TemporaryDirectory(dir="/tmp") as root,
+            socket.socket(socket.AF_UNIX) as listener,
+        ):
             path = Path(root) / "s"
             listener.bind(str(path))
             listener.listen()
@@ -1204,7 +1207,7 @@ class TestScopedHandoff:
                 listener.accept()
 
     def test_private_endpoint_lifetime(self) -> None:
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
             path = Path(root) / "s"
             with pytest.raises(MeshOperationError):
                 serve_private_handoff(path, self.broker, dict(self.req, extra=True))
