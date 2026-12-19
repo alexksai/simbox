@@ -1231,7 +1231,6 @@ def _refreeze_cgroup_after_unlink_error(
         if record.cgroup_dev is not None and record.cgroup_ino is not None
         else None
     )
-    options = _strict_members(expected_cgroup, record, proc_root)
 
     def verify_refreeze() -> None:
         verify_cgroup_frozen_membership(
@@ -1246,9 +1245,10 @@ def _refreeze_cgroup_after_unlink_error(
         )
         pinned_freeze_members(record.pids, proc_root, reject_zombies=True)
 
-    if expected_cgroup is not None:
-        options["verify_frozen"] = verify_refreeze
     try:
+        options = _strict_members(expected_cgroup, record, proc_root)
+        if expected_cgroup is not None:
+            options["verify_frozen"] = verify_refreeze
         _write_cgroup_freeze_value(
             freeze_file,
             "1",

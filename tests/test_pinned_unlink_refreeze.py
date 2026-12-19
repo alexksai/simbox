@@ -15,7 +15,16 @@ from simbox.turbo import NativeTurboClient, freeze, pool
 
 @pytest.mark.parametrize(
     "case",
-    ["match", "join", "generation", "moved", "replacement", "unavailable", "rollback_failed"],
+    [
+        "match",
+        "join",
+        "generation",
+        "before_refreeze",
+        "moved",
+        "replacement",
+        "unavailable",
+        "rollback_failed",
+    ],
 )
 def test_unlink_refreeze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     proc, cg = tmp_path / "proc", tmp_path / "cg"
@@ -58,6 +67,8 @@ def test_unlink_refreeze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
     def fail_state(path: Path, missing_ok: bool = False) -> None:
         if path == state:
             assert control.read_text() == "0\n"
+            if case == "before_refreeze":
+                stat.unlink()
             raise PermissionError
         unlink(path, missing_ok=missing_ok)
 
