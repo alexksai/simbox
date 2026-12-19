@@ -1,6 +1,7 @@
 # Check older expense clients before an API change
 
-With the wheel installed on Linux, run each command from any directory.
+With a testing wheel that includes `matrix` installed on Linux, run each
+command separately from any directory.
 
 ```sh
 python -I -m simbox.examples.expenses matrix --candidate broken  # exits 1
@@ -39,8 +40,9 @@ build digest, API role and revision, workflow, expected value and observation.
 
 To reproduce incomplete coverage, pass `--fixtures DIR` with only a copy of
 `202.json`. All four rows for 101 report `untested` with reason `missing-build`.
-Exit 1 means a failed or untested row. Exit 2 means an invalid input or an
-incomplete run, including a substituted fixture. Only a complete pass exits 0.
+Use regular files up to 4 KiB each. The runner rejects symlinks, named pipes
+and files with unexpected digests. Exit 1 means a failed or untested row.
+Exit 2 means invalid input or an incomplete run. Only a complete pass exits 0.
 
 This is synthetic service-only evidence. No mobile binary, device, production
 API or saved user history participates in the check.

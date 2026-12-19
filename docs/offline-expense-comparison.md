@@ -41,6 +41,14 @@ python -m simbox.examples.expenses bisect \
 The input archive remains in `SIMBOX_HOME` for reuse. A changed archive or
 missing pin exits 2. The experiment removes its temporary worker files.
 
+## Check older client contracts
+
+Run `python -I -m simbox.examples.expenses matrix --candidate broken` to see
+which synthetic client still needs the `amount` field. The command exits 1
+because build 101 fails to open the coffee expense. Replace `broken` with
+`fixed` to verify both builds pass. The [client matrix guide](../examples/expense-clients/README.md)
+also covers missing fixtures and the eight workflow observations.
+
 ## Compare two running services from the checkout
 
 Run two disposable sync services with distinct storage directories and loopback ports.

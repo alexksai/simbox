@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 
+from simbox.core.fs import read_bounded_regular_bytes
+
 FIXTURES = Path(__file__).with_name("clients")
 SUPPORTED = {
     "101": "4acf73425a61e5bcd55828c3b047bbde05fe96da6610dd878a2571ad3d304daf",
@@ -82,8 +84,10 @@ def observe(port: int, path: str, field: str) -> object:
 
 def _outcome(pair: list[dict[str, object]], candidate: str, digest: str) -> str:
     """A missing, duplicate or inconsistent observation cannot establish compatibility."""
-    roles = {row.get("role"): row for row in pair}
-    if len(pair) != 2 or roles.keys() != {"baseline", "candidate"}:
+    if len(pair) != 2 or any(row.get("role") not in ("baseline", "candidate") for row in pair):
+        return "untested"
+    roles = {row["role"]: row for row in pair}
+    if len(roles) != 2:
         return "untested"
     baseline, proposal = roles["baseline"], roles["candidate"]
     expected = baseline.get("expected")
@@ -116,18 +120,26 @@ def compare(rows: list[dict[str, object]], candidate: str) -> dict[str, dict[str
     return comparison
 
 
+class _FixtureError(ValueError):
+    """A safe diagnostic containing only a supported build name and a fixed reason."""
+
+
 def matrix(candidate: str, fixtures: Path = FIXTURES) -> dict[str, object]:
     if candidate not in ("broken", "fixed"):
         raise ValueError("unknown candidate")
     rows: list[dict[str, object]] = []
     for build in SUPPORTED:
         try:
-            raw = (fixtures / f"{build}.json").read_bytes()
+            raw = read_bounded_regular_bytes(fixtures / f"{build}.json", 4096)
         except FileNotFoundError:
             raw = None
+        except OSError as exc:
+            raise _FixtureError(
+                f"Cannot read {build}.json as a regular file up to 4096 bytes"
+            ) from exc
         digest = hashlib.sha256(raw).hexdigest() if raw is not None else None
         if digest is not None and digest != SUPPORTED[build]:
-            raise ValueError("unexpected client digest")
+            raise _FixtureError(f"Unexpected SHA-256 for {build}.json")
         for role, revision in (("baseline", "stable"), ("candidate", candidate)):
             identity = {
                 "build": build,
@@ -188,10 +200,9 @@ def main(
     try:
         report = matrix(args.candidate, args.fixtures)
     except (OSError, HTTPException, ValueError, RecursionError) as exc:
-        sys.stdout.write(
-            json.dumps({"ok": False, "type": type(exc).__name__, "error": "incomplete matrix"})
-            + "\n"
-        )
+        reason = str(exc) if isinstance(exc, _FixtureError) else "incomplete matrix"
+        kind = "ValueError" if isinstance(exc, _FixtureError) else type(exc).__name__
+        sys.stdout.write(json.dumps({"ok": False, "type": kind, "error": reason}) + "\n")
         return 2
     sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
     return 0 if report["ok"] else 1
