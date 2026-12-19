@@ -14,6 +14,7 @@ from simbox.errors import FabricError
 from simbox.fabric import state_fork
 from simbox.fabric.simstate import (
     SimstateEnvironment,
+    SimstateFixture,
     SyntheticKeychainItem,
     create_simstate,
     diff_simstates,
@@ -220,3 +221,50 @@ def test_checkpoint_interruption_and_race(tmp_path: Path, monkeypatch: pytest.Mo
         "one" if results[0] else "two"
     )
     assert hashlib.sha256(parent.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize(
+    "lineage",
+    [
+        {"parent_sha256": None},
+        {"parent_state_id": None, "parent_sha256": None},
+        {"parent_state_id": "seed"},
+        {"parent_sha256": "a" * 64},
+        {"parent_state_id": "seed", "parent_sha256": "invalid"},
+    ],
+)
+def test_invalid_lineage(tmp_path: Path, lineage: dict[str, str | None]) -> None:
+    seed = create_simstate(tmp_path / "seed", name="seed", bundle_id="com.example.demo")
+    manifest = seed.to_dict()
+    assert "parent_state_id" not in manifest and "parent_sha256" not in manifest
+    with pytest.raises(FabricError):
+        SimstateFixture.from_dict({**manifest, **lineage})
+
+
+@pytest.mark.parametrize("json_mode", [True, False])
+def test_checkpoint_warning_before_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    json_mode: bool,
+) -> None:
+    monkeypatch.setenv("SIMBOX_HOME", str(tmp_path))
+    dest = tmp_path / "child"
+    args = [
+        "state",
+        "checkpoint",
+        "missing",
+        str(dest),
+        "--parent",
+        "seed",
+        "--parent-sha256",
+        "a" * 64,
+    ]
+    if json_mode:
+        args.append("--json")
+    assert main(args) == 1
+    output = capsys.readouterr()
+    assert all(text in output.err for text in ("v0.1.5", "v0.1.6", "Keep the original"))
+    assert not dest.exists()
+    if json_mode:
+        assert json.loads(output.out)["type"] == "FabricError"
