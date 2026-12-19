@@ -3033,6 +3033,7 @@ def _write_cgroup_freeze_value(
     recheck_members: Callable[[], frozenset[int]] | None = None,
     expected_identity: tuple[int, int] | None = None,
     out_identity: list[tuple[int, int]] | None = None,
+    verify_frozen: Callable[[], None] | None = None,
 ) -> tuple[int, int]:
     if value not in {"0", "1"}:
         raise HostCheckError(f"Invalid cgroup.freeze value: {value!r}")
@@ -3122,6 +3123,20 @@ def _write_cgroup_freeze_value(
                     cgroup_dev=cg_dev,
                     cgroup_ino=cg_ino,
                 )
+
+            if verify_frozen is not None:
+                try:
+                    verify_frozen()
+                except IphoneBridgeError as exc:
+                    # Bridge errors bypass the generic interruption rollback below.
+                    if _try_revert_freeze():
+                        raise
+                    raise _CgroupFreezeUncertainError(
+                        "Pinned refreeze verification and rollback failed",
+                        cgroup_dev=cg_dev,
+                        cgroup_ino=cg_ino,
+                        cause=exc,
+                    ) from exc
 
         cleanup_handed_off = True
         close_exc = _close_fd_slots(fd_slots)

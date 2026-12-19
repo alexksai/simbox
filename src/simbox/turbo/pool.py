@@ -1216,6 +1216,65 @@ def _strict_members(
     }
 
 
+def _refreeze_cgroup_after_unlink_error(
+    freeze_file: Path,
+    *,
+    clean_dev: str,
+    record: FrozenDeviceRecord,
+    state_file: Path,
+    expected_cgroup: tuple[Path, int, int] | None,
+    proc_root: Path | None,
+    cgroup_root: Path | None,
+) -> bool:
+    expected_id = (
+        (record.cgroup_dev, record.cgroup_ino)
+        if record.cgroup_dev is not None and record.cgroup_ino is not None
+        else None
+    )
+    options = _strict_members(expected_cgroup, record, proc_root)
+
+    def verify_refreeze() -> None:
+        verify_cgroup_frozen_membership(
+            freeze_file,
+            clean_dev,
+            allowed_pids=frozenset(pid for pid, _ in record.pids),
+            post_pids=record.pids,
+            exact_members=True,
+            expected_identity=expected_id,
+            proc_root=proc_root,
+            cgroup_root=cgroup_root,
+        )
+        pinned_freeze_members(record.pids, proc_root, reject_zombies=True)
+
+    if expected_cgroup is not None:
+        options["verify_frozen"] = verify_refreeze
+    try:
+        _write_cgroup_freeze_value(
+            freeze_file,
+            "1",
+            device_name=clean_dev,
+            cgroup_root=cgroup_root,
+            expected_identity=expected_id,
+            **options,
+            wait_frozen_timeout=5.0,
+        )
+        return True
+    except (SimboxError, OSError) as refreeze_exc:
+        if expected_cgroup is not None:
+            raise IphoneBridgeError(
+                f"Could not remove or clear {state_file} after thaw. "
+                "Pinned refreeze unverified. The scope may be running or "
+                "frozen. Retained the record and thaw intent.",
+                hint=_PINNED_RECOVERY_HINT,
+            ) from refreeze_exc
+        logger.warning(
+            "Failed to re-freeze cgroup for %r after unlink error: %s",
+            clean_dev,
+            refreeze_exc,
+        )
+        return False
+
+
 class TurboPoolMixin(TurboAutomationMixin):
     """Warm simulator pool, zero-CPU freeze/thaw, and saved snapshot methods."""
 
@@ -3221,30 +3280,20 @@ class TurboPoolMixin(TurboAutomationMixin):
                         ) from unlink_exc
                     refrozen = False
                     if cgroup_unfrozen and record.cgroup_freeze_file:
-                        expected_id = (
-                            (record.cgroup_dev, record.cgroup_ino)
-                            if record.cgroup_dev is not None and record.cgroup_ino is not None
-                            else None
+                        if expected_cgroup is not None:
+                            call_left_running = None
+                        refrozen = _refreeze_cgroup_after_unlink_error(
+                            Path(record.cgroup_freeze_file),
+                            clean_dev=clean_dev,
+                            record=record,
+                            state_file=state_file,
+                            expected_cgroup=expected_cgroup,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
                         )
-                        try:
-                            _write_cgroup_freeze_value(
-                                Path(record.cgroup_freeze_file),
-                                "1",
-                                device_name=clean_dev,
-                                cgroup_root=cgroup_root,
-                                expected_identity=expected_id,
-                                **_strict_members(expected_cgroup, record, proc_root),
-                                wait_frozen_timeout=5.0,
-                            )
-                            refrozen = True
+                        if refrozen:
                             call_left_running = False
                             self.last_thaw_left_running = False
-                        except (SimboxError, OSError) as refreeze_exc:
-                            logger.warning(
-                                "Failed to re-freeze cgroup for %r after unlink error: %s",
-                                clean_dev,
-                                refreeze_exc,
-                            )
                     elif record.method == "sigstop" and resumed_pids:
                         refrozen = _refreeze_after_thaw(
                             resumed_pids,

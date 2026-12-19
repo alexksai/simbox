@@ -81,6 +81,15 @@ populated `frozen 0` on that same scope, even if no freeze record remains.
 Failure blocks stop. After verified shutdown and an idle check, the runner
 discards the first pin before reboot. It makes no freezer writes on that boot.
 
+If both unlink and in-place clearing fail after thaw, pinned refreeze checks
+the original directory, exact membership, process paths, UIDs and start times
+again after observing `frozen 1`. Only a verified match permits clearing the
+new thaw intent. On verification failure, rollback requests `0` through the
+original open control, even if a late member joined. It never migrates tasks
+or writes to a replacement. The record and intent remain. A rollback write
+does not confirm thaw. Quarantine the host and inspect the original scope
+before recovery if its state or ownership is uncertain.
+
 Automatic rollback after a failed freeze is an exception. It can release late
 members of the original scope without rechecking membership or child groups.
 It checks the recorded directory identity and never targets a replacement.
