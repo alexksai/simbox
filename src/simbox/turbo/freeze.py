@@ -1785,6 +1785,7 @@ def _verify_pids_uuid_binding(
     cmdline_by_pid: Mapping[int, Sequence[str]] | None = None,
     pid_uuid_binding_fn: Callable[..., Literal["match", "mismatch", "unknown"]] | None = None,
     resolve_scopes: bool = False,
+    direct_matches: set[tuple[int, int]] | None = None,
 ) -> frozenset[str]:
     """Verify every PID in ``pids`` is bound to ``expected_uuid`` directly or via a dedicated scope.
 
@@ -1822,6 +1823,9 @@ def _verify_pids_uuid_binding(
         direct_status[pid] = status
         if status == "unknown":
             unknown_pids.append(pid)
+
+    if direct_matches is not None:
+        direct_matches.update(pair for pair in pids if direct_status[pair[0]] == "match")
 
     if not unknown_pids and not resolve_scopes:
         return frozenset()

@@ -1736,14 +1736,25 @@ class TurboPoolMixin(TurboAutomationMixin):
         clean_timeout: float,
         clean_expected_uuid: str | None,
         proc_root: Path | None,
+        original_anchors: set[tuple[int, int]] | None = None,
+        refresh_from: tuple[Sequence[tuple[int, int]], Mapping[int, int]] | None = None,
     ) -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
         def discover() -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
-            ps_pids, ps_uuids, ps_uuid_bound_pids = self._collect_ps_discovery_hints(
-                clean_dev,
-                clean_timeout=clean_timeout,
-                clean_expected_uuid=clean_expected_uuid,
-                proc_root=proc_root,
-            )
+            if refresh_from is not None:
+                # Never replay bare PS PIDs. Proc discovery checks each binding's generation.
+                ps_pids: list[int] = []
+                ps_uuids: frozenset[str] = frozenset()
+                original, hints = refresh_from
+                ps_uuid_bound_pids = {
+                    pid: start for pid, start in original if hints.get(pid) == start
+                }
+            else:
+                ps_pids, ps_uuids, ps_uuid_bound_pids = self._collect_ps_discovery_hints(
+                    clean_dev,
+                    clean_timeout=clean_timeout,
+                    clean_expected_uuid=clean_expected_uuid,
+                    proc_root=proc_root,
+                )
 
             pids = _discover_device_pids(
                 clean_dev,
@@ -1763,6 +1774,9 @@ class TurboPoolMixin(TurboAutomationMixin):
                     hint=f"Boot it first with 'simbox native boot {clean_dev}'.",
                 )
             if clean_expected_uuid is not None:
+                direct_matches: set[tuple[int, int]] | None = (
+                    set() if original_anchors is not None else None
+                )
                 verify_pids_uuid_binding(
                     pids,
                     device_name=clean_dev,
@@ -1770,9 +1784,33 @@ class TurboPoolMixin(TurboAutomationMixin):
                     ps_uuid_bound_pids=ps_uuid_bound_pids,
                     proc_root=proc_root,
                     pid_uuid_binding_fn=pid_uuid_binding,
+                    direct_matches=direct_matches,
                 )
+                if original_anchors is not None and direct_matches is not None:
+                    if refresh_from is None:
+                        original_anchors.update(direct_matches)
+                    elif original_anchors.isdisjoint(direct_matches):
+                        raise FreezeIdentityMismatchError(
+                            "Dedicated cgroup lost all original direct UUID bindings"
+                        )
 
             return pids, ps_uuid_bound_pids, ps_uuids
+
+        if refresh_from is not None:
+            original, hints = refresh_from
+            previous = dict(original)
+            pids, bindings, uuids = discover()
+            current = dict(pids)
+            for pid, start in pids:
+                if previous.get(pid, start) != start or hints.get(pid, start) != start:
+                    raise FreezeIdentityMismatchError("Dedicated cgroup PID generation changed")
+                info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
+                if info is None or info[0] != os.geteuid() or info[2] != start:
+                    raise FreezeIdentityMismatchError("Dedicated cgroup process identity changed")
+            for pid in previous.keys() - current.keys():
+                if probe_pid_liveness_independent(pid) != "exited":
+                    raise FreezeIdentityMismatchError("Dedicated cgroup member exit unconfirmed")
+            return pids, {pid: start for pid, start in pids if bindings.get(pid) == start}, uuids
 
         # A short-lived helper can disappear between enumeration and UUID checks.
         # Retry only before effects, with fresh ps hints and the same inventory pin.
@@ -1868,8 +1906,10 @@ class TurboPoolMixin(TurboAutomationMixin):
                     f"UUID {pre_freeze_uuid!r} (expected {clean_expected_uuid!r})."
                 )
 
+            anchors: set[tuple[int, int]] | None = set() if expected_cgroup is not None else None
             pids, ps_uuid_bound_pids, ps_uuids = self._discover_freeze_targets(
                 clean_dev,
+                original_anchors=anchors,
                 clean_timeout=clean_timeout,
                 clean_expected_uuid=clean_expected_uuid,
                 proc_root=proc_root,
@@ -1900,6 +1940,26 @@ class TurboPoolMixin(TurboAutomationMixin):
                         f"changed to UUID {recheck_uuid!r} before freeze effect "
                         f"(expected {clean_expected_uuid!r})."
                     )
+            if expected_cgroup is not None:
+                # Inventory can outlast a helper. Refresh once, before creating any
+                # freeze obligation, without using cgroup.procs as a source of PIDs.
+                pids, ps_uuid_bound_pids, _ = self._discover_freeze_targets(
+                    clean_dev,
+                    clean_timeout=clean_timeout,
+                    clean_expected_uuid=clean_expected_uuid,
+                    proc_root=proc_root,
+                    original_anchors=anchors,
+                    refresh_from=(pids, ps_uuid_bound_pids),
+                )
+                cg_file = _select_freezer(
+                    pids,
+                    clean_dev,
+                    proc_root,
+                    cgroup_root,
+                    allow_cgroup_freeze=allow_cgroup_freeze,
+                    require_cgroup=True,
+                    expected_cgroup=expected_cgroup,
+                )
             now_iso = datetime.now(UTC).isoformat()
             allowed_pid_set = frozenset(p for p, _ in pids)
             _check_freeze_capacity(

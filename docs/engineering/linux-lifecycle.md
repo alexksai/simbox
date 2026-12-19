@@ -38,6 +38,14 @@ Keep manager exclusivity through cleanup. Membership checks cannot prevent
 concurrent migration. Freeze and recovery refreeze require exact membership.
 A recovery flag or active thaw intent also requires the full recorded set.
 
+After the second inventory check, pinned freeze refreshes process membership
+once from procfs. At least one original PID with the same start time must
+match the UUID directly at both checks. A generation-checked PS binding
+counts. A scope-only helper cannot establish continuity. Confirmed exits and
+verified joins are allowed. Uncertain exits or complete replacement abort
+before the write, even with the same UUID and pin. The refresh cannot prevent
+later forks or migration, so keep other managers excluded through cleanup.
+
 For normal pinned thaw only, the runner can release a childless scope when
 `cgroup.procs` lists exactly the nonempty set of remaining live members.
 Every omitted PID must still be readable as an unreaped zombie (state `Z`,
