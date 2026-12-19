@@ -1825,6 +1825,9 @@ class MeshBroker:
             elif action == "cleanup" and d["cleanup"] == "idle":
                 if d["state"] not in TERMINAL:
                     reject("still_active")
+                # A lost worker result can leave local expense data needed for reconciliation.
+                if d["request"]["version"] == 2 and d["state"] != "completed":
+                    reject("permission_denied")
                 run.transition("cleanup", "queued")
             elif action in ("dry_run", "fork") and d["state"] == "approved":
                 run.check_seed(dry_run=action == "dry_run")
