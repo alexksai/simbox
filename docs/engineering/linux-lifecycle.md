@@ -49,9 +49,18 @@ block the write. A successful thaw retires the full record. The immediate
 refreeze discovers its own targets. No check here establishes why a prior
 kernel event changed.
 
-An uncertain freeze can leave a UUID-bound recovery record. Cleanup uses
-the same pinned thaw rules. A missing or changed scope leaves the record
-for investigation. Do not redirect recovery to a replacement scope.
+Before reporting success, a pinned freeze checks the full set of process
+identities and the group's membership again. A mismatch triggers rollback.
+
+Pinned records carry a `pinned_cgroup` marker, including when a write has an
+uncertain outcome. Ordinary thaw refuses these records before writing a thaw
+intent. Recovery requires the original pin, device UUID and matching record.
+Keep the same Simbox build through cleanup. Older versions may ignore the
+marker, and records without it retain legacy behavior. Never remove the
+marker or redirect recovery to a replacement scope.
+
+Cleanup uses the same pinned thaw rules. If the scope is missing or changed
+during pinned thaw, preserve the record for investigation.
 Before cleanup stops an active first boot with a pinned scope, it requires
 populated `frozen 0` on that same scope, even if no freeze record remains.
 Failure blocks stop. After verified shutdown and an idle check, the runner
