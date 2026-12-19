@@ -44,9 +44,12 @@ def test_pinned_freeze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: 
     ids = [i for i in range(70001, 70005) if i not in {1, os.getpid(), os.getppid()}][:2]
     pairs = [(pid, 555) for pid in ids]
     members.write_text("".join(f"{pid}\n" for pid in ids))
-    for pid in ids:
+    for pid, start in pairs:
         folder = proc / str(pid)
         folder.mkdir(parents=True)
+        # Pinned thaw reads procfs directly, independently of freeze-time discovery.
+        (folder / "status").write_text(f"Uid:\t{os.geteuid()}\nThreads:\t1\n")
+        (folder / "stat").write_text(f"{pid} (sim) S " + "0 " * 16 + f"1 0 {start}\n")
         (folder / "cgroup").write_text(f"0::/{group.name}\n")
     pin = (control, group.stat().st_dev, group.stat().st_ino)
     paths = SimboxPaths(tmp_path / "home")
