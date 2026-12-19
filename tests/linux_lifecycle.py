@@ -7,6 +7,8 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
@@ -38,6 +40,18 @@ SCOPE_REFUSALS = (
     "Dedicated cgroup required: unverified cgroup member",
     "Dedicated cgroup required: membership or writable control validation failed",
 )
+
+
+@contextmanager
+def report_scope_refusal() -> Iterator[None]:
+    try:
+        yield
+    except IphoneBridgeError as exc:
+        for refusal in SCOPE_REFUSALS:
+            if exc.args == (refusal,):
+                sys.stderr.write(f"{refusal}\n")
+                break
+        raise
 
 
 def check(condition: bool, message: str) -> None:
@@ -137,9 +151,14 @@ def exercise(
         if pin is None:
             raise RuntimeError("Missing preflight scope")
         pending = True
-        record = turbo.freeze_device(
-            NAME, exclusive_cgroup=True, require_cgroup=True, expected_uuid=uid, expected_cgroup=pin
-        )
+        with report_scope_refusal():
+            record = turbo.freeze_device(
+                NAME,
+                exclusive_cgroup=True,
+                require_cgroup=True,
+                expected_uuid=uid,
+                expected_cgroup=pin,
+            )
         verify_scope(record)
         check(
             turbo.list_frozen_devices(strict=True) == [record],
@@ -175,14 +194,8 @@ def exercise(
         boot()
         stage = "scope discovery"
         pids = discover_device_pids(NAME, expected_uuid=uid)
-        try:
+        with report_scope_refusal():
             pin = find_dedicated_cgroup(pids, NAME, required=True)
-        except IphoneBridgeError as exc:
-            for refusal in SCOPE_REFUSALS:
-                if exc.args == (refusal,):
-                    sys.stderr.write(f"{refusal}\n")
-                    break
-            raise
         if pin is None:
             raise RuntimeError("No dedicated writable cgroup")
         observe(pin, False)

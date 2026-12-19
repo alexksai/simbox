@@ -45,6 +45,11 @@ def safe_pids() -> tuple[int, int, int]:
         "unreadable",
         "private",
         "unexpected",
+        "first-refusal",
+        "refreeze-refusal",
+        "cycle-refusal",
+        "freeze-private",
+        "freeze-unexpected",
         "missing",
         "busy",
         "sibling",
@@ -210,6 +215,42 @@ def test_offline_lifecycle(
         expected = [message] if message else []
         assert output.err.splitlines() == [*expected, "Lifecycle failed during scope discovery"]
         assert actions == ["boot", "stop"]
+        return
+    freeze_faults = {
+        "first-refusal": (1, "first freeze"),
+        "refreeze-refusal": (2, "immediate refreeze"),
+        "cycle-refusal": (4, "cycle 2 freeze"),
+        "freeze-private": (2, "immediate refreeze"),
+        "freeze-unexpected": (2, "immediate refreeze"),
+    }
+    if fault in freeze_faults:
+        attempt, stage = freeze_faults[fault]
+        refusal = "Dedicated cgroup required: child cgroup present"
+        private = f"/private/{primary}/secret"
+        error = (
+            RuntimeError(refusal)
+            if fault == "freeze-unexpected"
+            else IphoneBridgeError(
+                f"{refusal} {private}" if fault == "freeze-private" else refusal, hint=private
+            )
+        )
+
+        def fail_freeze(name: str, **kwargs: object) -> live.FrozenDeviceRecord:
+            if turbo.freeze_device.call_count == attempt:
+                raise error
+            return freeze(name, **kwargs)
+
+        turbo.freeze_device.side_effect = fail_freeze
+        with pytest.raises(type(error)) as caught:
+            live.exercise(native, turbo, folder, UID)
+        assert caught.value is error
+        output = capsys.readouterr()
+        expected = [refusal] if fault.endswith("-refusal") else []
+        assert output.err.splitlines() == [*expected, f"Lifecycle failed during {stage}"]
+        assert all(
+            value not in output.out for value in ("Dedicated", "/private", str(primary), "secret")
+        )
+        assert actions == ["boot", *(["freeze", "thaw"] * (attempt - 1)), "stop"]
         return
     if fault == "double-error":
         with pytest.raises(RuntimeError):
@@ -471,9 +512,8 @@ def test_freeze_after_preflight(
             freeze()
         (record,) = client.list_frozen_devices(strict=True)
         assert record.device_uuid == UID and record.thaw_recovery_needed
-        monkeypatch.setattr(
-            pool, "read_proc_uid_state_and_starttime", Mock(return_value=(os.geteuid(), "S", 555))
-        )
+        (pid / "status").write_text(f"Uid:\t{os.geteuid()}\nThreads:\t1\n")
+        (pid / "stat").write_text(f"{primary} (sim) S " + "0 " * 16 + "1 0 555\n")
         monkeypatch.setattr(pool, "_write_cgroup_freeze_value", pool.write_cgroup_freeze_value)
         client.thaw_device(
             live.NAME,
