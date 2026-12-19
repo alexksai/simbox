@@ -131,6 +131,36 @@ def test_local_refusal(
         poll.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"phase": None},
+        {"ok": False, "phase": None},
+        {"ok": 1, "phase": "fork", "result": "completed"},
+        {"ok": False, "phase": None, "receipt": {"phase": "cleanup", "result": "completed"}},
+        {"ok": True, "phase": None, "request": {"op_id": "other"}},
+        {"ok": True, "phase": None, "ready": True},
+        {"ok": True, "phase": None, "result": "failed"},
+    ],
+)
+def test_unconfirmed_reply(
+    reply: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["worker", "origin", "op", "binding", "checksum"])
+    bundle = dict(key="private", session={}, request={}, worker="private")
+    reply = {"request": bundle["request"], **reply}
+    with (
+        patch.object(handoff_worker, "_load", return_value=bundle),
+        patch.object(handoff_worker, "run_handoff_once", return_value=reply),
+    ):
+        assert handoff_worker.main() == 1
+    output = capsys.readouterr()
+    assert not output.err
+    assert json.loads(output.out) == dict(
+        ok=False, type="HandoffWorkerError", error="poll_unconfirmed"
+    )
+
+
 def test_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "worker"
     home.mkdir(mode=0o700)
@@ -218,12 +248,16 @@ def test_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 )
                 assert proc.stderr == b""
                 assert proc.returncode == (0 if phase else 1)
+                if phase == "idle":
+                    assert json.loads(proc.stdout) == dict(ok=True, result="idle")
+                    return
                 assert json.loads(proc.stdout) == (
                     dict(ok=True, phase=phase, result="completed")
                     if phase
                     else dict(ok=False, type="HandoffWorkerError", error="poll_unconfirmed")
                 )
 
+            invoke("idle")
             broker.handoff(req, grant.fork, "fork")
             poll = broker.poll
 
@@ -244,6 +278,12 @@ def test_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 assert before.st_ctime_ns == fork.stat().st_ctime_ns
             assert broker.inspect_handoff(req)["state"] == "completed"
             broker.handoff(req, grant.control, "cleanup")
+            with monkeypatch.context() as scoped:
+                scoped.setattr(broker, "poll", interrupt)
+                invoke()
+            assert broker.inspect_handoff(req)["cleanup"] == "dispatched"
+            assert not fork.exists()
+            invoke("cleanup")
             invoke("cleanup")
             assert not list(home.rglob("fork.simstate"))
             assert broker.inspect_handoff(req)["cleanup"] == "completed"

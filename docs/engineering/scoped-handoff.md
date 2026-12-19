@@ -133,19 +133,25 @@ one local operator and is removed on normal exit. No separate server,
 simulator or Apple account is required.
 
 ```python
+import argparse
+import json
 import os
 import platform
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
+from simbox.core.fs import atomic_write_bytes
 from simbox.deploy import DeployConfig, create_deploy_server
 from simbox.deploy.mesh_worker import run_handoff_once
-from simbox.fabric.handoff import synthetic_seed
+from simbox.fabric.handoff import digest, synthetic_seed
 from simbox.fabric.mesh_protocol import MESH_PROTOCOL_VERSION
 from simbox.fabric.models import BackendKind, HardwareProvenance, NodeCapabilityManifest, NodeStatus
 from simbox.paths import SimboxPaths
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--external-worker", action="store_true")
+args = parser.parse_args()
 os.umask(0o077)
 with TemporaryDirectory(dir="/tmp") as private:
     root = Path(private)
@@ -187,10 +193,32 @@ with TemporaryDirectory(dir="/tmp") as private:
             (root / role).write_text(getattr(grant, role) + "\n")
         origin = f"http://127.0.0.1:{server.server_port}"
         print(origin, root, grant.request["op_id"], flush=True)
+        if args.external_worker:
+            data = json.dumps(
+                dict(
+                    origin=origin,
+                    key=pair["key"],
+                    session=session,
+                    request=grant.request,
+                    worker=grant.worker,
+                )
+            ).encode("utf-8")
+            atomic_write_bytes(worker / "worker.json", data, mode=0o600)
+            print(
+                worker,
+                origin,
+                grant.request["op_id"],
+                grant.request["request_digest"],
+                digest(data),
+                flush=True,
+            )
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
             for phase in ("fork", "cleanup"):
+                if args.external_worker:
+                    input(f"Press Enter after the external worker confirms {phase}. ")
+                    continue
                 input(f"Press Enter once {phase} is queued. ")
                 result = run_handoff_once(
                     worker, origin, pair["key"], session, grant.request, grant.worker
@@ -217,29 +245,16 @@ with TemporaryDirectory(dir="/tmp") as private:
 
 ## Worker and recovery
 
-For a fresh installed process, replace the demo's two in-process polls with
-the steps below. Keep the broker running. In the demo, insert this provisioning
-block after assigning `origin`, remove the two poll calls and their result
-printing, and wait for each external poll before advancing the prompts.
-Use a fresh dedicated worker directory owned by the worker user (0700).
-The example assumes one trusted local operator, an already established
-session and the same UID for provisioning and polling.
+To run each poll in a fresh installed Python process, start the same demo
+with `python demo.py --external-worker`. Keep it running. Follow steps 1
+and 2 above to queue the fork. For step 3, run the worker below from a
+second terminal after queueing each phase. Confirm the phase in events
+before pressing Enter in the demo.
 
-```python
-import json
-from simbox.core.fs import atomic_write_bytes
-from simbox.fabric.handoff import digest
-from simbox.fabric.mesh_protocol import normalize_console_origin
-
-request = grant.request
-approved = normalize_console_origin(origin)
-data = json.dumps(dict(
-    origin=approved, key=pair["key"], session=session,
-    request=request, worker=grant.worker,
-)).encode("utf-8")
-atomic_write_bytes(worker / "worker.json", data, mode=0o600)
-print(worker, approved, request["op_id"], request["request_digest"], digest(data), flush=True)
-```
+The demo creates a dedicated 0700 worker directory, establishes a session
+and writes `worker.json` with the worker role only. This local exercise
+assumes one trusted operator under the same UID. The second printed line
+contains the five values for the shell command below.
 
 Supply the five printed values separately from trusted operator records as
 `worker`, `origin`, `op`, `binding` and `checksum`. Never derive these from
@@ -252,15 +267,18 @@ most 8192 bytes in its current directory. Use a trusted physical directory
 and keep other processes from changing its contents.
 
 ```bash
+# Paste the demo's second line at the read prompt.
+read -r worker origin op binding checksum
 poll_counter() (
     umask 077
     cd -P -- "$worker" || exit 2
     python -I -m simbox.examples.handoff_worker "$origin" "$op" "$binding" "$checksum"
 )
 poll_counter  # after fork is queued
-# Check events, then queue cleanup with the separate control role.
-poll_counter  # after cleanup is queued
 ```
+
+After confirming the fork, queue cleanup with the separate control role.
+Run `poll_counter` again and confirm the cleanup receipt before exiting the demo.
 
 Each call emits one JSON object. Exit 0 reports `idle` or a `completed`
 phase (including a prior receipt). Exit 2 means `invalid_input` before

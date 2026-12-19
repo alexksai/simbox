@@ -98,6 +98,13 @@ def _failure(code: str, status: int) -> int:
 
 def main() -> int:
     """Never propagate argument, broker or filesystem diagnostics containing private data."""
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        sys.stdout.write(
+            "Usage: python -I -m simbox.examples.handoff_worker ORIGIN OP_ID REQUEST_SHA256 "
+            "FILE_SHA256\nPoll once from the private directory containing worker.json. "
+            "Use the operator's trusted values. Never pass credentials as arguments.\n"
+        )
+        return 0
     try:
         origin, op, binding, checksum = sys.argv[1:]
         bundle = _load(origin, op, binding, checksum)
@@ -107,10 +114,20 @@ def main() -> int:
         reply = run_handoff_once(
             Path("."), origin, bundle["key"], bundle["session"], bundle["request"], bundle["worker"]
         )
-        if reply["phase"] is None and "receipt" not in reply:
-            sys.stdout.write(json.dumps(dict(ok=True, result="idle")) + "\n")
-            return 0
-        outcome = reply["receipt"] if reply["phase"] is None else reply
+        if reply.get("ok") is not True or reply.get("request") != bundle["request"]:
+            raise ValueError
+        fields = {"ok", "request", "phase"}
+        if reply["phase"] is None:
+            if reply.keys() == fields:
+                sys.stdout.write(json.dumps(dict(ok=True, result="idle")) + "\n")
+                return 0
+            outcome = reply["receipt"]
+            if reply.keys() != fields | {"receipt"} or outcome.keys() != {"phase", "result"}:
+                raise ValueError
+        else:
+            if reply.keys() != fields | {"result"}:
+                raise ValueError
+            outcome = reply
         phase, result = outcome["phase"], outcome["result"]
         if phase not in ("fork", "cleanup") or result not in ("completed", "uncertain", "failed"):
             raise ValueError
