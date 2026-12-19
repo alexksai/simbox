@@ -91,6 +91,13 @@ from simbox.turbo.freeze import (
 
 logger = logging.getLogger("simbox.turbo")
 
+_PINNED_RECOVERY_HINT = (
+    "If identity or continuous manager exclusivity is uncertain, quarantine the host. "
+    "Otherwise use NativeTurboClient.thaw_device from the same build with the original "
+    "cgroup pin (expected_cgroup), UUID (expected_uuid) and matching freeze record "
+    "(expected_record)."
+)
+
 _MAX_FREEZE_STATE_BYTES = MAX_FREEZE_STATE_BYTES
 _MAX_LINUX_PID = MAX_LINUX_PID
 _SIGSTOP_RETRIES = 2
@@ -1876,10 +1883,15 @@ class TurboPoolMixin(TurboAutomationMixin):
                 )
                 if strict_existing is not None:
                     existing_doc, _existing_raw = strict_existing
-                    if FrozenDeviceRecord.from_dict(existing_doc) is not None:
+                    existing_record = FrozenDeviceRecord.from_dict(existing_doc)
+                    if existing_record is not None:
                         raise IphoneBridgeError(
                             f"Native device {clean_dev!r} is already recorded as frozen",
-                            hint=f"Wake it first with 'simbox turbo thaw {clean_dev}'.",
+                            hint=(
+                                _PINNED_RECOVERY_HINT
+                                if existing_record.pinned_cgroup
+                                else f"Wake it first with 'simbox turbo thaw {clean_dev}'."
+                            ),
                         )
                     if not is_thawed_tombstone(existing_doc, expected_filename=state_file.name):
                         raise IphoneBridgeError(
@@ -2730,11 +2742,13 @@ class TurboPoolMixin(TurboAutomationMixin):
                         "Freeze rollback and recovery write to %s failed: %s", state_file, exc
                     )
                     return
-            logger.warning(
-                "Freeze rollback incomplete. Recovery record at %s for 'simbox turbo thaw %s'.",
-                state_file,
-                record.device,
-            )
+            if record.pinned_cgroup:
+                logger.warning("Freeze rollback incomplete. %s", _PINNED_RECOVERY_HINT)
+            else:
+                logger.warning(
+                    "Freeze rollback incomplete. Recover with 'simbox turbo thaw %s'.",
+                    record.device,
+                )
         except BaseException as exc:
             bookkeeping_exc = exc
             raise
