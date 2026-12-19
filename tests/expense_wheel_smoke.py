@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from simbox.examples.expenses import matrix
 from simbox.examples.expenses.bisect import prepare_checkpoint
 
 
@@ -23,7 +24,7 @@ def main() -> None:
             result = subprocess.run(
                 [sys.executable, "-I", "-m", "simbox.examples.expenses", *args],
                 cwd=root,
-                env={"SIMBOX_HOME": str(home), "LC_ALL": "C"},
+                env={"SIMBOX_HOME": str(home), "LC_ALL": "C", "TMPDIR": str(root)},
                 capture_output=True,
                 timeout=40,
                 check=False,
@@ -40,6 +41,22 @@ def main() -> None:
             replay = run(code, "explore", "--candidate", candidate, "--order", *reduced)
             assert replay["failure_rate"] == code
             assert replay["retries"] == [failure["failure_id"] if code else None] * 5
+
+            contracts = run(code, "matrix", "--candidate", candidate)
+            assert contracts["ok"] is (code == 0)
+            assert contracts["comparison"]["open-expense"] == {
+                "101": "affected" if code else "unaffected",
+                "202": "unaffected",
+            }
+
+        fixtures = root / "clients"
+        fixtures.mkdir()
+        current = (matrix.FIXTURES / "202.json").read_bytes()
+        (fixtures / "202.json").write_bytes(current)
+        partial = ("matrix", "--candidate", "fixed", "--fixtures", str(fixtures))
+        assert run(1, *partial)["comparison"]["open-expense"]["101"] == "untested"
+        (fixtures / "101.json").write_bytes(current)
+        assert run(2, *partial)["ok"] is False
 
         pinned = ("bisect", "--checkpoint", str(checkpoint), "--checkpoint-sha256", digest)
         report = run(0, *pinned)
