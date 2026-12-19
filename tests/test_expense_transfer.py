@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from simbox import get_version
+from simbox.examples.expenses import transfer
 
 BUILD = {
     "package": "org.simbox.offlineexpenses.cw1219",
@@ -86,7 +87,10 @@ def deliver(a: Path, b: Path) -> bytes:
 def test_once(homes: tuple[Path, Path]) -> None:
     a, b = homes
     data = deliver(a, b)
-    assert run(a, "produce").returncode == 1
+    collision = run(a, "produce")
+    assert collision.returncode == 1
+    assert "Destination occupied" in collision.stderr
+    assert not collision.stdout
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda _: run(b, "fork"), range(2)))
     assert sorted(r.returncode for r in results) == [0, 1], results
@@ -163,6 +167,26 @@ def test_refuse(homes: tuple[Path, Path], case: str) -> None:
     assert "private-sentinel" not in result.stderr
     assert not os.path.lexists(b / "consumed")
     assert not list(b.glob(".expenses-*"))
+
+
+def test_rename_unavailable(
+    homes: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, _ = homes
+    monkeypatch.chdir(a)
+    monkeypatch.setattr(sys, "argv", ["transfer", "produce"])
+    monkeypatch.setattr(transfer, "try_rename_noreplace", lambda src, dst: None)
+    previous = os.umask(0o077)
+    try:
+        assert transfer.main() == 1
+    finally:
+        os.umask(previous)
+    result = capsys.readouterr()
+    assert "atomic no-replace rename" in result.err
+    assert "occupied" not in result.err
+    assert not result.out
+    assert not os.path.lexists(a / "coffee.simstate")
+    assert not list(a.glob(".expenses-*"))
 
 
 def test_collisions(homes: tuple[Path, Path]) -> None:

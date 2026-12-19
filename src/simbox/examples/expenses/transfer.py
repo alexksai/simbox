@@ -56,7 +56,8 @@ def _identity(name: str) -> ExpenseIdentity:
     return ExpenseIdentity(**fields)
 
 
-def _transfer(produce: bool) -> str:
+def _transfer(produce: bool) -> str | None:
+    """Return the digest, or None if atomic no-replace publication is unavailable."""
     home = Path.cwd()
     info = home.stat()
     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
@@ -81,7 +82,10 @@ def _transfer(produce: bool) -> str:
 
     with verified_expenses(paths, archive, expected=expected, expected_sha256=pin) as parent:
         if produce:
-            if not try_rename_noreplace(parent, home / "coffee.simstate"):
+            published = try_rename_noreplace(parent, home / "coffee.simstate")
+            if published is None:
+                return None
+            if published is False:
                 raise FileExistsError
             fsync_dir_strict(home)
         else:
@@ -115,6 +119,9 @@ def main() -> int:
             "Transfer unconfirmed. Inspect output and consumed first. "
             "Check private inputs, version, inventory, digest and disk space.\n"
         )
+        return 1
+    if pin is None:
+        sys.stderr.write("Cannot publish. Use a filesystem supporting atomic no-replace rename.\n")
         return 1
     sys.stdout.write(pin + "\n")
     return 0
