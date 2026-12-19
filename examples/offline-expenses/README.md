@@ -1,6 +1,6 @@
 # Offline expenses Android fixture
 
-This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Clean installs seed two expenses. An upgrade from the `old` variant to `broken` intentionally drops lunch, while a clean `broken` install remains complete. Successful sync retains local history. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
+This fixture is a small, fully offline APK used for Android artifact and retry tests. It keeps the package name `org.simbox.offlineexpenses` across the `old`, `stable`, `broken`, and `fixed` variants. Clean installs seed two expenses. Only the direct upgrade from `old` to `broken` intentionally drops pending lunch on reconnect. Launching or restarting before reconnect preserves both rows. Successful sync retains local history. The variants are intentionally simple so tests can compare package identity and signing compatibility without Apple downloads or a device.
 
 Build one or all variants with the local Android SDK.
 
@@ -43,6 +43,28 @@ Each fresh home generates a different signer, even for two builds of `fixed`. On
 
 The block verifies APKs without installing them and deletes the temporary keys and outputs on exit. To retain APKs, copy only the four APK files before the block exits. Keep the signing directory private. Leave `SIMBOX_EXPENSES_SUFFIX` unset for the original package. A nonempty suffix must start with a lowercase ASCII letter and contain at most 32 lowercase letters, digits or underscores.
 
+## Check reconnect behavior on the JVM
+
+From the repository root with JDK 17 on PATH, run
+`python -m pytest -v tests/test_android_expense_state.py`. The in-memory test injects failed
+sends and writes. The integration test starts a fresh JVM for each action,
+saves the Activity's four state fields in a test file and sends requests
+through the APK's v2 client to a disposable loopback service. It checks the
+local rows and service history before and after restarting the service.
+Only old → broken loses lunch on reconnect. Old → stable, old → fixed and
+a clean broken install keep both rows.
+
+One old → fixed run drops the HTTP 201 response after the service saves
+coffee. After restart, coffee gets HTTP 200 on retry and lunch gets HTTP 201.
+The next reconnect sends no POST. These tests do not install APKs or exercise
+Android SharedPreferences, Activity lifecycle, UI or network policy.
+
+The screen lists ID, description, amount, currency and sync state. Expect
+`e-coffee` (4.50 EUR) and `e-lunch` (12.00 EUR) to start pending. Each
+acknowledgement changes one row to `acked`. A retry skips acknowledged rows.
+After a storage failure the screen shows the last committed rows. A server
+may already have accepted the pending ID, so retry with the same service.
+
 ## Sync service
 
 Run one disposable sync service in a separate shell. It binds to loopback, prints its selected port, and accepts JSON `POST /expenses`. Retrying an identical payload succeeds without adding a duplicate (HTTP 200). Reusing an ID with a different payload returns HTTP 409. `GET /expenses` returns the canonical list. Use a unique instance for each run when multiple runs share a host.
@@ -51,7 +73,7 @@ Run one disposable sync service in a separate shell. It binds to loopback, print
 python3 service.py --port 0
 ```
 
-The service prints the selected port. Forward that port to an Android emulator with ADB, then set the fixture's loopback endpoint to the forwarded port when exercising a device.
+The service prints the selected port. The APK connects to 127.0.0.1 on port 8765. Use ADB to map that device port to the selected host port.
 
 ```sh
 adb reverse tcp:8765 tcp:<actual-port>

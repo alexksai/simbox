@@ -23,7 +23,7 @@ for tool in javac keytool zip; do command -v "$tool" >/dev/null || { echo "missi
 home=${SIMBOX_HOME:-"$HOME/.local/share/simbox"}; out="$home/offline-expenses"; mkdir -p "$out/signing"
 work=$(mktemp -d "$out/build.XXXXXX"); trap 'rm -rf "$work"' EXIT; mkdir -p "$work/classes" "$work/assets" "$work/res/xml"; cp -R res/xml/. "$work/res/xml"
 printf '%s\n' "variant=$variant" "pending=coffee,4.50,EUR" "pending=lunch,12.00,EUR" > "$work/assets/fixture.txt"
-javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.java v2/ExpenseClient.java
+javac -encoding UTF-8 --release 8 -classpath "$jar" -d "$work/classes" Expenses.java ExpenseState.java v2/ExpenseClient.java
 "$tools/d8" --min-api 26 --lib "$jar" --output "$work" "$work"/classes/org/simbox/offlineexpenses/*.class
 "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
 "$tools/aapt2" link "${rename[@]}" --version-code "$version_code" --version-name "$version_name" -I "$jar" -R "$work/res.zip" --manifest AndroidManifest.xml -A "$work/assets" -o "$work/app.zip"
