@@ -11,6 +11,7 @@ import linux_lifecycle as live
 import pytest
 from test_fabric_drivers_linux import _make_x86sim_device
 
+from simbox.errors import IphoneBridgeError
 from simbox.native.models import NativeBootResult
 
 UID = "00000000-1111-2222-3333-444444444444"
@@ -40,6 +41,10 @@ def safe_pids() -> tuple[int, int, int]:
         "transient",
         "replacement",
         "no-group",
+        "leaf",
+        "unreadable",
+        "private",
+        "unexpected",
         "missing",
         "busy",
         "sibling",
@@ -181,6 +186,31 @@ def test_offline_lifecycle(
     native.stop_device.side_effect = stop
     turbo.freeze_device.side_effect = freeze
     turbo.thaw_device.side_effect = thaw
+    if fault in {"leaf", "unreadable", "private", "unexpected"}:
+        from unittest.mock import Mock
+
+        leaf = "Dedicated cgroup required: leaf does not match device name"
+        unreadable = "Dedicated cgroup required: unreadable process cgroup"
+        message = {"leaf": leaf, "unreadable": unreadable}.get(fault)
+        error = (
+            RuntimeError(leaf)
+            if fault == "unexpected"
+            else IphoneBridgeError(message or f"{leaf} /private/{primary}/secret")
+        )
+        lookup = Mock(side_effect=error)
+        monkeypatch.setattr(live, "find_dedicated_cgroup", lookup)
+        with pytest.raises(type(error)) as caught:
+            live.exercise(native, turbo, folder, UID)
+        assert caught.value is error
+        lookup.assert_called_once_with([(primary, 1)], live.NAME, required=True)
+        output = capsys.readouterr()
+        assert all(
+            value not in output.out for value in ("Dedicated", "/private", str(primary), "secret")
+        )
+        expected = [message] if message else []
+        assert output.err.splitlines() == [*expected, "Lifecycle failed during scope discovery"]
+        assert actions == ["boot", "stop"]
+        return
     if fault == "double-error":
         with pytest.raises(RuntimeError):
             live.exercise(native, turbo, folder, UID)
@@ -253,8 +283,28 @@ def test_offline_lifecycle(
         with pytest.raises(KeyboardInterrupt):
             live.exercise(native, turbo, folder, UID)
     else:
+        observe = live.observe
+
+        def trace(pin: tuple[Path, int, int], frozen: bool) -> None:
+            actions.append("observed frozen" if frozen else "observed thawed")
+            observe(pin, frozen)
+
+        monkeypatch.setattr(live, "observe", trace)
         live.exercise(native, turbo, folder, UID)
-        assert actions == ["boot"] + ["freeze", "thaw"] * 4 + ["stop", "reboot", "stop"]
+        assert actions[:2] == ["boot", "observed thawed"]
+        assert actions[2:9] == [
+            "freeze",
+            "observed frozen",
+            "thaw",
+            "freeze",
+            "observed frozen",
+            "thaw",
+            "observed thawed",
+        ]
+        cycle = ["freeze", "observed frozen", "thaw", "observed thawed"]
+        assert actions[9:13] == cycle
+        assert actions[13:17] == cycle
+        assert actions[17:] == ["stop", "reboot", "stop"]
     if actions and fault != "changed":
         assert actions[-1] == "stop"
         assert not turbo.list_frozen_devices.return_value
@@ -344,7 +394,7 @@ def test_freeze_after_preflight(
 ) -> None:
     from unittest.mock import Mock
 
-    from simbox.errors import HostCheckError, IphoneBridgeError
+    from simbox.errors import HostCheckError
     from simbox.turbo import pool
 
     primary, secondary, foreign = safe_pids
@@ -522,7 +572,6 @@ def test_pinned_thaw(
 ) -> None:
     import json
 
-    from simbox.errors import IphoneBridgeError
     from simbox.turbo import pool
 
     primary, secondary, foreign = safe_pids

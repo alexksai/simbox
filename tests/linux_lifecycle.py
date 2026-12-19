@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
+from simbox.errors import IphoneBridgeError
 from simbox.native.client import NativeSimulatorClient
 from simbox.native.models import (
     X86SimDevice,
@@ -25,6 +26,18 @@ from simbox.turbo.freeze import (
 )
 
 NAME = "simbox-lifecycle"
+
+# Only these exact lookup diagnostics are safe to publish in the run log.
+SCOPE_REFUSALS = (
+    "Dedicated cgroup required: no selected processes",
+    "Dedicated cgroup required: unreadable process cgroup",
+    "Dedicated cgroup required: multiple process cgroups",
+    "Dedicated cgroup required: unavailable cgroup root",
+    "Dedicated cgroup required: leaf does not match device name",
+    "Dedicated cgroup required: child cgroup present",
+    "Dedicated cgroup required: unverified cgroup member",
+    "Dedicated cgroup required: membership or writable control validation failed",
+)
 
 
 def check(condition: bool, message: str) -> None:
@@ -162,7 +175,14 @@ def exercise(
         boot()
         stage = "scope discovery"
         pids = discover_device_pids(NAME, expected_uuid=uid)
-        pin = find_dedicated_cgroup(pids, NAME, required=True)
+        try:
+            pin = find_dedicated_cgroup(pids, NAME, required=True)
+        except IphoneBridgeError as exc:
+            for refusal in SCOPE_REFUSALS:
+                if exc.args == (refusal,):
+                    sys.stderr.write(f"{refusal}\n")
+                    break
+            raise
         if pin is None:
             raise RuntimeError("No dedicated writable cgroup")
         observe(pin, False)
