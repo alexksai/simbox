@@ -1,5 +1,11 @@
 package org.simbox.offlineexpenses;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -79,7 +85,39 @@ public final class ExpenseStateTest {
         assert disk.rows.equals(COFFEE + "|acked");
     }
 
-    public static void main(String[] args) {
+    // One Activity action per JVM. Only the four persisted fields survive.
+    private static void step(String variant, int port) throws IOException {
+        Path file = Paths.get("client");
+        ExpenseState state = new ExpenseState("", "", false, false);
+        if (Files.exists(file)) {
+            List<String> lines = Files.readAllLines(file);
+            state = new ExpenseState(lines.get(0), String.join("\n", lines.subList(3, lines.size())),
+                    Boolean.parseBoolean(lines.get(1)), Boolean.parseBoolean(lines.get(2)));
+        }
+        ExpenseState.Store store = next -> {
+            Path temp = Paths.get("client.tmp");
+            try {
+                Files.write(temp, Arrays.asList(next.variant, String.valueOf(next.initialized),
+                        String.valueOf(next.dropOnReconnect), next.rows));
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
+        ExpenseState.Result launch = state.launch(variant, store);
+        assert launch.saved;
+        if (port != 0) {
+            ExpenseState.Result sync = launch.state.reconnect(store, p -> ExpenseClient.post(port, p));
+            assert sync.saved;
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        if (args.length == 2) {
+            step(args[0], Integer.parseInt(args[1]));
+            return;
+        }
         if (!ExpenseStateTest.class.desiredAssertionStatus()) throw new AssertionError("use -ea");
         new ExpenseStateTest().upgrade("", "broken", false);
         new ExpenseStateTest().upgrade("stable", "broken", false);

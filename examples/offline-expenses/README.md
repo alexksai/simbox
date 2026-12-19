@@ -46,10 +46,18 @@ The block verifies APKs without installing them and deletes the temporary keys a
 ## Check reconnect behavior on the JVM
 
 From the repository root with JDK 17 on PATH, run
-`python -m pytest -v tests/test_android_expense_state.py`. The test compiles
-the same Java transitions as the Activity. It reconstructs launches from
-saved values and injects failed sends and failed writes. It uses an in-memory
-store and sender. Android storage, process death and UI still need device checks.
+`python -m pytest -v tests/test_android_expense_state.py`. The in-memory test injects failed
+sends and writes. The integration test starts a fresh JVM for each action,
+saves the Activity's four state fields in a test file and sends requests
+through the APK's v2 client to a disposable loopback service. It checks the
+local rows and service history before and after restarting the service.
+Only old → broken loses lunch on reconnect. Old → stable, old → fixed and
+a clean broken install keep both rows.
+
+One old → fixed run drops the HTTP 201 response after the service saves
+coffee. After restart, coffee gets HTTP 200 on retry and lunch gets HTTP 201.
+The next reconnect sends no POST. These tests do not install APKs or exercise
+Android SharedPreferences, Activity lifecycle, UI or network policy.
 
 The screen lists ID, description, amount, currency and sync state. Expect
 `e-coffee` (4.50 EUR) and `e-lunch` (12.00 EUR) to start pending. Each
@@ -65,7 +73,7 @@ Run one disposable sync service in a separate shell. It binds to loopback, print
 python3 service.py --port 0
 ```
 
-The service prints the selected port. Forward that port to an Android emulator with ADB, then set the fixture's loopback endpoint to the forwarded port when exercising a device.
+The service prints the selected port. The APK connects to 127.0.0.1 on port 8765. Use ADB to map that device port to the selected host port.
 
 ```sh
 adb reverse tcp:8765 tcp:<actual-port>
