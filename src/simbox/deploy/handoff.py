@@ -183,6 +183,9 @@ class Handoff:
                 self.transition(phase, result)
             elif state != result:
                 reject("stale_result")
+            else:
+                # A prior save may have replaced the file but failed its directory sync.
+                fsync_dir_strict(self.path.parent)
             return dict(reply, phase=phase, result=result)
         preflight = payload.keys() == fields | {"preflight"} and payload["preflight"] is True
         if not preflight and payload.keys() != fields:
@@ -197,8 +200,9 @@ class Handoff:
                 if not retry:
                     self.transition(phase, "dispatched")
                 return dict(reply, phase=phase, seed=d["seed"], retry=retry)
-        # Reconcile an acknowledgement lost after the durable transition.
+        # A visible terminal state is not proof that the rename was durable.
         for phase, field in (("cleanup", "cleanup"), ("fork", "state")):
             if d[field] in ("completed", "failed", "uncertain"):
+                fsync_dir_strict(self.path.parent)
                 return dict(reply, phase=None, receipt={"phase": phase, "result": d[field]})
         return dict(reply, phase=None)

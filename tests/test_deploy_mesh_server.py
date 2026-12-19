@@ -1259,6 +1259,46 @@ class TestScopedHandoff:
         assert b.request["op_id"] in other.parts and other.read_bytes() == self.seed
         assert all(e["request"] == self.req for e in self.status(3)["events"])
 
+    @pytest.mark.parametrize("phase", ["fork", "cleanup"])
+    @pytest.mark.parametrize("retry", ["duplicate", "poll", "preflight"])
+    def test_replay_requires_durable_receipt(self, phase: str, retry: str) -> None:
+        self.submit()
+        if phase == "cleanup":
+            self.worker()
+            self.cleanup()
+        dispatch = self.broker.poll(self.key, self.poll)
+        assert dispatch and dispatch["phase"] == phase
+        completion = dict(self.poll, phase=phase, result="completed")
+        replay = self.poll.copy()
+        if retry == "duplicate":
+            replay = completion
+        elif retry == "preflight":
+            replay["preflight"] = True
+
+        path = self.broker.mesh_dir / (self.req["op_id"] + ".json")
+
+        def fail_sync(directory: Path) -> None:
+            assert directory == path.parent
+            raise OSError("sync failed")
+
+        # The file replacement is visible even if the directory sync fails.
+        with (
+            patch("simbox.core.fs.fsync_dir"),
+            patch("simbox.deploy.handoff.fsync_dir_strict", side_effect=fail_sync),
+        ):
+            with pytest.raises(OSError, match="sync failed"):
+                self.broker.poll(self.key, completion)
+            before = json.loads(path.read_bytes())
+            assert before["state" if phase == "fork" else "cleanup"] == "completed"
+            with pytest.raises(OSError, match="sync failed"):
+                self.broker.poll(self.key, replay)
+
+        response = self.broker.poll(self.key, replay)
+        assert response
+        receipt = response if retry == "duplicate" else response["receipt"]
+        assert receipt["phase"] == phase and receipt["result"] == "completed"
+        assert json.loads(path.read_bytes()) == before
+
     def test_lost_completion(self) -> None:
         self.submit()
 
