@@ -401,6 +401,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
   }
 
   const handoff = $("handoff");
+  let handoffId = 0;
   if (handoff) {
     const key = $("handoff-key"), output = $("handoff-result"), after = $("handoff-after");
     const describe = state => ["queued", "dispatched"].includes(state)
@@ -409,6 +410,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
     handoff.addEventListener("click", async event => {
       const action = event.target.dataset.action;
       if (!action) return;
+      const id = ++handoffId;
       const payload = {action, op_id: $("handoff-op").value.trim(), credential: key.value.trim()};
       key.value = "";
       if (action === "events") payload.after = after.valueAsNumber;
@@ -420,6 +422,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
           method: "POST", redirect: "error", headers: {"Content-Type": "application/json"},
           body: JSON.stringify(payload)
         });
+        if (id !== handoffId) return;
         output.textContent = [
           result.request.op_id + " · " +
             result.request.project_id + " / " + result.request.target_id,
@@ -429,9 +432,10 @@ CONSOLE_HTML = """<!DOCTYPE html>
         ].join("\\n");
         after.value = result.cursor;
       } catch {
+        if (id !== handoffId) return;
         output.textContent = "Unconfirmed. Check access and resume events.";
       } finally {
-        controls.forEach(el => el.disabled = false);
+        if (id === handoffId) controls.forEach(el => el.disabled = false);
       }
     });
   }
@@ -677,6 +681,10 @@ CONSOLE_HTML = """<!DOCTYPE html>
     }
     $("auth-card").classList.remove("hidden");
     if (handoff) {
+      handoffId++;
+      handoff.querySelectorAll("button,input").forEach(el => el.disabled = false);
+      $("handoff-op").value = "";
+      $("handoff-after").value = "0";
       $("handoff-key").value = "";
       $("handoff-result").textContent = "";
     }
