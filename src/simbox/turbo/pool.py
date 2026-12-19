@@ -69,6 +69,7 @@ from simbox.turbo.freeze import (
     parse_thaw_intent,
     pid_uuid_binding,
     pidfd_send_signal,
+    pinned_freeze_members,
     pinned_thaw_members,
     probe_pid_liveness_independent,
     read_bounded_json_file,
@@ -1199,24 +1200,19 @@ def _strict_members(
 ) -> dict[str, Any]:
     if expected_cgroup is None:
         return {}
-    if normal_thaw:
-        freeze_file = expected_cgroup[0]
 
-        def verified_members() -> frozenset[int]:
+    def verified_members() -> frozenset[int]:
+        if normal_thaw:
             return pinned_thaw_members(
-                record, freeze_file, proc_root=proc_root, cgroup_root=cgroup_root
+                record, expected_cgroup[0], proc_root=proc_root, cgroup_root=cgroup_root
             )
+        return pinned_freeze_members(record.pids, proc_root)
 
-        return {
-            "allowed_pids": verified_members(),
-            "exact_members": True,
-            "recheck_members": verified_members,
-        }
-    for pid, start in record.pids:
-        info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
-        if info is None or info[0] != os.geteuid() or info[2] != start:
-            raise IphoneBridgeError("Dedicated cgroup process identity changed")
-    return {"allowed_pids": frozenset(dict(record.pids)), "exact_members": True}
+    return {
+        "allowed_pids": verified_members(),
+        "exact_members": True,
+        "recheck_members": verified_members,
+    }
 
 
 class TurboPoolMixin(TurboAutomationMixin):
@@ -1639,7 +1635,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                 if frozenset(post_pids) != frozen_pid_set:
                     raise FreezeIdentityMismatchError("Dedicated cgroup process set changed")
                 for pid, start in post_pids:
-                    info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
+                    info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
                     if info is None or info[0] != my_uid or info[2] != start:
                         raise FreezeIdentityMismatchError(
                             "Dedicated cgroup process identity changed"
@@ -1811,7 +1807,7 @@ class TurboPoolMixin(TurboAutomationMixin):
             for pid, start in pids:
                 if previous.get(pid, start) != start or hints.get(pid, start) != start:
                     raise FreezeIdentityMismatchError("Dedicated cgroup PID generation changed")
-                info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
+                info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
                 if info is None or info[0] != os.geteuid() or info[2] != start:
                     raise FreezeIdentityMismatchError("Dedicated cgroup process identity changed")
             for pid in previous.keys() - current.keys():
@@ -2007,6 +2003,9 @@ class TurboPoolMixin(TurboAutomationMixin):
                         if expected_cgroup is not None:
                             cg_kwargs["expected_identity"] = expected_cgroup[1:]
                             cg_kwargs["exact_members"] = True
+                            cg_kwargs["recheck_members"] = lambda: pinned_freeze_members(
+                                pids, proc_root
+                            )
                         if _write_cgroup_freeze_value is write_cgroup_freeze_value:
                             cg_kwargs["out_identity"] = cg_identity_box
                         cg_dev, cg_ino = _write_cgroup_freeze_value(cg_file, "1", **cg_kwargs)

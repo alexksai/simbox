@@ -1340,7 +1340,8 @@ def _read_proc_uid_state_and_starttime(
     root = proc_root if proc_root is not None else _PROC_ROOT
     status_txt = _read_bounded_sysfs_text(
         root / str(pid) / "status",
-        max_bytes=8192,
+        # Linux can list 65,536 supplementary groups of up to ten digits each.
+        max_bytes=1024 * 1024 if strict else 8192,
         raise_on_io_error=raise_on_io_error,
         exact=strict,
     )
@@ -1386,7 +1387,7 @@ def _read_proc_uid_state_and_starttime(
         return None
     state_char = after[0]
     # Field 20 counts threads. A zombie leader can still have live siblings.
-    if strict and state_char == "Z" and after[17] != "1":
+    if strict and (state_char not in "RSDTtIZ" or (state_char == "Z" and after[17] != "1")):
         return None
     if len(state_char) != 1 or not state_char.isascii() or not state_char.isalpha():
         if raise_on_io_error:
@@ -1506,6 +1507,17 @@ def _probe_pid_liveness_independent(
             return "permission_denied"
         return "unknown"
     return "live"
+
+
+def pinned_freeze_members(
+    pids: Sequence[tuple[int, int]], proc_root: Path | None
+) -> frozenset[int]:
+    uid = os.geteuid()
+    for pid, start in pids:
+        info = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
+        if info is None or info[0] != uid or info[2] != start:
+            raise _FreezeIdentityMismatchError("Dedicated cgroup process identity changed")
+    return frozenset(dict(pids))
 
 
 def pinned_thaw_members(
