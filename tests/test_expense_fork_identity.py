@@ -81,3 +81,22 @@ def test_reject_changed_content(tmp_path: Path, member: str, size: int) -> None:
         pytest.raises(MeshOperationError, match=code),
     ):
         create_expense_fork(tmp_path, seed, approval)
+
+
+def test_late_root_addition_during_publication(tmp_path: Path) -> None:
+    seed = produce(SimboxPaths(home=tmp_path))
+    approval = ExpenseApproval(BUILD, digest(seed))
+    extra = tmp_path / "expenses" / "unexpected"
+
+    def add_entry(data: bytes) -> str:
+        # The first root listing precedes hashing the parent.
+        if data == seed:
+            extra.write_bytes(b"unowned")
+        return digest(data)
+
+    with (
+        patch("simbox.deploy.expense_fork.digest", add_entry),
+        pytest.raises(MeshOperationError, match="unexpected_fork_entry"),
+    ):
+        create_expense_fork(tmp_path, seed, approval)
+    assert extra.read_bytes() == b"unowned"

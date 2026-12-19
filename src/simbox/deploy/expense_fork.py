@@ -39,7 +39,14 @@ def _walk(
     remove: bool = False,
     prefix: str = "",
 ) -> None:
-    if set(os.listdir(fd)) != tree.keys():
+    # Btrfs can hide new entries on a reused open directory description.
+    # Reopen the pinned directory for each pass without resolving its path.
+    listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        entries = set(os.listdir(listing))
+    finally:
+        os.close(listing)
+    if entries != tree.keys():
         reject("unexpected_fork_entry")
     for name, children in tree.items():
         key = prefix + name
