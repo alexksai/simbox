@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from simbox.config import SimboxConfig
 
 _CHECKPOINT_WARNING = (
-    "Simbox v0.1.5 rejects checkpoint archives containing parent_sha256 and parent_state_id. "
-    "Keep the original archive for v0.1.5."
+    "Simbox v0.1.5 and v0.1.6 reject checkpoints containing parent_sha256 and parent_state_id. "
+    "Keep the original archive for rollback."
 )
 _BACKEND_CHOICES: tuple[str, ...] = ("linux-x86sim", "mac-native")
 _MAX_DEFAULTS_JSON_BYTES = 4 * 1024 * 1024

@@ -1,22 +1,35 @@
 # Opt in to a nightly wheel
 
-Use a reviewed **testing** commit with passing checks and independent sign-off.
-Each prerelease keeps its own `nightly-<full SHA>` tag, wheel and SHA256SUMS.
-The wheel uses the next patch's development version, commit timestamp and full
-Git SHA. Select the exact file even if two commits share a timestamp.
-There is no PyPI upload, stable tag, latest release or container change.
+Each push to `testing` runs **Nightly wheel** with read-only repository
+permissions. A successful build uploads a wheel, SHA256SUMS and NOTES.md
+as an Actions artifact. Pushes never publish a release, tag or image.
+Earlier runs keep their own artifacts until they expire or are deleted.
+Save a known-good bundle locally before trying a newer one.
+
+An automatic build does not establish trust. Use a reviewed **testing** commit
+with passing checks and independent sign-off. Each optional manual prerelease
+keeps its own `nightly-<full SHA>` tag, wheel and SHA256SUMS. The wheel uses
+the next patch's development version, commit timestamp and full Git SHA.
+Select the exact file even if two commits share a timestamp. There is no PyPI
+upload, stable tag, latest release or container change.
 
 ## Install and roll back
 
-Copy the full SHA from the reviewed build. On Linux with Python 3.12+ and
-authenticated GitHub CLI, run the following in a new shell. Replace SHA first.
+In **Actions → Nightly wheel**, select the successful push run for the
+reviewed testing commit. Verify the repository, branch and full SHA. Copy the
+run ID from the URL and the attempt number from the artifact name. On Linux
+with Python 3.12+ and authenticated GitHub CLI, run the following in a new
+shell. Replace all three placeholders.
 
 ```bash
 set -e
 sha=REPLACE_WITH_FULL_SHA
+run=REPLACE_WITH_RUN_ID
+attempt=REPLACE_WITH_ATTEMPT
 trial=$(mktemp -d)
 cd "$trial"
-gh release download "nightly-$sha" --repo anshpay/simbox -p '*.whl' -p SHA256SUMS
+gh run download "$run" --repo anshpay/simbox -n "nightly-$sha-$attempt"
+cat NOTES.md
 sha256sum -c SHA256SUMS
 python3 -m venv env
 env/bin/python -m pip install --no-index --no-deps ./simbox-*.whl
@@ -25,11 +38,11 @@ env/bin/simbox --version
 ```
 
 Confirm the version ends in `+g` followed by the reviewed SHA. The checksum
-detects corruption. Verify the release origin and commit independently.
-Keep your existing environment and state backup. Exit this shell to return
-to them or repeat with a prior SHA in another fresh directory. Older clients
-(including 0.1.5) may reject newer archives. A package downgrade cannot undo
-data changes.
+detects corruption. Verify the artifact origin and commit independently. Keep
+your existing environment and state backup. Exit this shell to return to them
+or repeat with a prior run and SHA in another fresh directory. Simbox 0.1.5
+and 0.1.6 reject nightly checkpoints with parent metadata. Keep the original
+archive for rollback. A package downgrade cannot undo data changes.
 
 ## Build without publishing
 
@@ -56,10 +69,10 @@ and diffutils. To exercise the release filters locally on Ubuntu with
 This uses simulated GitHub responses and never publishes.
 
 GitHub requires the workflow on the default branch before manual dispatch.
-While it exists only on testing, use the local dry run above. Before enabling
-publication, configure the **nightly** environment with required reviewers,
-prevent self-review and allow only the protected testing branch. GitHub can
-otherwise create an unprotected environment automatically.
+While it exists only on testing, use push artifacts or the local dry run.
+Before enabling publication, configure the **nightly** environment with
+required reviewers, prevent self-review and allow only the protected testing
+branch. GitHub can otherwise create an unprotected environment automatically.
 
 Select **Nightly wheel**, branch **testing**, and enter the exact reviewed
 tip as `reviewed_sha`. Leave **publish** unchecked for an Actions artifact.
