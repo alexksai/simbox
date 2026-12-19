@@ -3023,25 +3023,23 @@ class TurboPoolMixin(TurboAutomationMixin):
                         cgroup_unfrozen = True
                         call_left_running = True
                         self.last_thaw_left_running = True
-                    except _CgroupGoneError:
-                        if expected_cgroup is not None:
+                    except (SimboxError, OSError) as exc:
+                        call_left_running = False
+                        if isinstance(exc, _CgroupGoneError) and expected_cgroup is None:
+                            # Only unpinned callers may retire a confirmed gone cgroup.
+                            cgroup_unfrozen = False
+                            stale_record_retired = True
+                        else:
+                            if not prior_intent_active:
+                                _restore_prior_thaw_intent_or_clear(
+                                    freeze_dir,
+                                    clean_dev,
+                                    intent_path,
+                                    exclude_name=state_file.name,
+                                    drop_fp=record_fp,
+                                    drop_sha256=record_sha256,
+                                )
                             raise
-                        # Confirmed gone (reboot or removed empty cgroup): retire record.
-                        cgroup_unfrozen = False
-                        call_left_running = False
-                        stale_record_retired = True
-                    except (SimboxError, OSError):
-                        call_left_running = False
-                        if not prior_intent_active:
-                            _restore_prior_thaw_intent_or_clear(
-                                freeze_dir,
-                                clean_dev,
-                                intent_path,
-                                exclude_name=state_file.name,
-                                drop_fp=record_fp,
-                                drop_sha256=record_sha256,
-                            )
-                        raise
                 else:
                     maybe_resumed_pids: list[tuple[int, int]] = []
 
