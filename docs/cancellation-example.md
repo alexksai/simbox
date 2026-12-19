@@ -45,3 +45,29 @@ python -I -m simbox.examples.cancellation --processes --unavailable  # expect ex
 The controller hosts the loopback service and clock. Each synthetic client gets its own working directory and receives only its own session over a private socket. These trusted processes share a host and OS user. The directories do not sandbox hostile code.
 
 The driver exits after persisting its offline state. After confirmation, the controller checks the replacement driver's process ID and compares its loaded cursor with the saved value. Inspect `driver_restart` in each branch. A 503 stops the run before reconnect, leaving `resumed_cursor` null. Reports omit process IDs, paths and session keys.
+
+## Inspect both branches in a local browser
+
+From the installed wheel, run the following in a private terminal.
+
+```bash
+python -I -m simbox.examples.cancellation.review --processes
+```
+
+The command runs the comparison once, removes the forks and prints a loopback URL.
+Open it in a fresh browser profile on the same Linux host. Read the indicated
+private `view.key` file in a trusted editor and paste its contents into **View key**.
+Share the key separately through a private channel. Keep it out of URLs, logs and
+command arguments. The key grants read-only access to this result for five minutes.
+
+Check the broken driver's first difference, the fixed driver's agreement and
+one refund POST and ledger entry per branch. The timeline applies to both forks.
+Press Ctrl+C to revoke access early. Expiry and normal shutdown close the listener
+and remove the key file. Close the browser profile to discard already displayed
+results and form history. This example trusts processes under the same OS user.
+
+Run again with `--unavailable` to see both comparisons stop before reconnect.
+The backend entry cannot confirm a refund to the customer during the outage.
+Omit `--processes` for the single-process example. The review command exits 0 on
+normal shutdown even for an uncertain report. Use the JSON command above for
+automated verdicts.
