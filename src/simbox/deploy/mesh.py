@@ -26,6 +26,7 @@ from simbox.core.validate import has_control_chars, has_surrogates, strict_json_
 from simbox.deploy.handoff import TERMINAL, Handoff
 from simbox.errors import FabricError
 from simbox.fabric.cas_transfer import validate_cas_artifact_id
+from simbox.fabric.expense_handoff import ExpenseApproval
 from simbox.fabric.handoff import HandoffGrant, reject
 from simbox.fabric.mesh_protocol import (
     DEFAULT_JOIN_CODE_TTL_SECONDS,
@@ -1728,6 +1729,33 @@ class MeshBroker:
         ttl: int,
     ) -> HandoffGrant:
         """Local operator only. Never expose approval as a caller-controlled request."""
+        return self._approve_fixture(node_id, project_id, target_id, source_rev, seed, ttl, None)
+
+    def approve_expense_handoff(
+        self,
+        node_id: str,
+        project_id: str,
+        target_id: str,
+        seed: bytes,
+        *,
+        approval: ExpenseApproval,
+        ttl: int,
+    ) -> HandoffGrant:
+        """Local operator only. Require independent inventory and archive approval."""
+        return self._approve_fixture(
+            node_id, project_id, target_id, approval.identity.source_revision, seed, ttl, approval
+        )
+
+    def _approve_fixture(
+        self,
+        node_id: str,
+        project_id: str,
+        target_id: str,
+        source_rev: str,
+        seed: bytes,
+        ttl: int,
+        expense: ExpenseApproval | None,
+    ) -> HandoffGrant:
         with self._cond:
             entry = self._nodes.get(node_id)
             if self._closed or not entry or not entry.session_id:
@@ -1743,6 +1771,7 @@ class MeshBroker:
                 source_rev,
                 seed,
                 ttl,
+                expense=expense,
             )
 
     def _load_handoff(
@@ -1796,9 +1825,12 @@ class MeshBroker:
             elif action == "cleanup" and d["cleanup"] == "idle":
                 if d["state"] not in TERMINAL:
                     reject("still_active")
+                # A lost worker result can leave local expense data needed for reconciliation.
+                if d["request"]["version"] == 2 and d["state"] != "completed":
+                    reject("permission_denied")
                 run.transition("cleanup", "queued")
             elif action in ("dry_run", "fork") and d["state"] == "approved":
-                run.check_seed()
+                run.check_seed(dry_run=action == "dry_run")
                 if action == "dry_run":
                     return run.snapshot(after)
                 run.transition("fork", "queued")

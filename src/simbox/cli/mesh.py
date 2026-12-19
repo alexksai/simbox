@@ -238,6 +238,9 @@ def register_mesh_parsers(
             help=f"Read the {role} credential from noninteractive stdin.",
         )
         leaf.add_argument("--socket", required=True, help="Private Unix socket path.")
+        leaf.add_argument(
+            "--expenses", action="store_true", help="Require the v2 expenses file fork."
+        )
         leaf.add_argument("--op-id", required=True, help="Approved operation ID.")
         if action == "events":
             leaf.add_argument("--after", default="0", help="Last applied event cursor.")
@@ -417,6 +420,13 @@ def _handle_mesh_subcommand(args: argparse.Namespace) -> int:
                     "credential": "stdin",
                     "transport": "linux-private-unix-socket",
                     "fixture": "synthetic-counter-v1",
+                    "opt_in": {
+                        "--expenses": {
+                            "version": 2,
+                            "fixture": "expenses-old-coffee-v1",
+                            "device_restore": False,
+                        }
+                    },
                     "requires_operator_approval": True,
                     "device_restore": False,
                     "optional": {"events": {"--after": 0}},
@@ -441,6 +451,7 @@ def _handle_mesh_subcommand(args: argparse.Namespace) -> int:
                     args.op_id,
                     secret,
                     int(cursor),
+                    expenses=args.expenses,
                 )
             except (OSError, ValueError):
                 response = failure("invalid_request")

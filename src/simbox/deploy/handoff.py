@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from simbox.core.fs import atomic_write_json, fsync_dir_strict, read_bounded_regular_bytes
+from simbox.errors import FabricError
+from simbox.fabric.expense_handoff import ExpenseApproval, parse_descriptor
 from simbox.fabric.handoff import (
     HandoffGrant,
     digest,
@@ -45,10 +47,17 @@ class Handoff:
         source_rev: str,
         seed: bytes,
         ttl: int,
+        *,
+        expense: ExpenseApproval | None = None,
     ) -> HandoffGrant:
         if type(ttl) is not int or not 1 <= ttl <= 3600:
             reject("invalid_ttl")
-        if not isinstance(seed, bytes) or seed != synthetic_seed(root):
+        if expense is not None:
+            try:
+                expense.verify(root, seed)
+            except FabricError:
+                reject("invalid_seed")
+        elif not isinstance(seed, bytes) or seed != synthetic_seed(root):
             reject("invalid_seed")
         op_id = generate_op_id()
         body = dict(
@@ -63,6 +72,8 @@ class Handoff:
             artifact_id=digest(seed),
             expires_at=int(time.time()) + ttl,
         )
+        if expense is not None:
+            body.update(version=2, descriptor=expense.descriptor())
         request = validate_request(dict(body, request_digest=request_digest(body)))
         grant = HandoffGrant(request, *(secrets.token_hex(32) for _ in range(4)))
         run = cls(root, op_id)
@@ -106,7 +117,7 @@ class Handoff:
             reject("request_mismatch")
         return run
 
-    def check_seed(self) -> None:
+    def check_seed(self, *, dry_run: bool = False) -> None:
         encoded = self.data.get("seed")
         if not isinstance(encoded, str) or len(encoded) > 22000:
             reject("unavailable_seed")
@@ -116,6 +127,19 @@ class Handoff:
             reject("unavailable_seed")
         if digest(seed) != self.data["request"]["artifact_id"]:
             reject("unavailable_seed")
+
+        request = self.data["request"]
+        if request["version"] == 2:
+            if base64.b64encode(seed).decode() != encoded:
+                reject("unavailable_seed")
+            if dry_run:
+                return
+            try:
+                ExpenseApproval(
+                    parse_descriptor(request["descriptor"]), request["artifact_id"]
+                ).verify(self.path.parent, seed)
+            except FabricError:
+                reject("unavailable_seed")
 
     def authorize(self, role: str, credential: object) -> None:
         if (
@@ -148,6 +172,12 @@ class Handoff:
                     self.transition(phase, "uncertain" if d[field] == "dispatched" else "cancelled")
             self.save()
 
+    def _require_live_grant(self) -> None:
+        # The broker lock keeps the lease stable, but verification and fsync take time.
+        self.fence(active=True)
+        if self.data["revoked"]:
+            reject("grant_revoked")
+
     def snapshot(self, after: int) -> dict[str, Any]:
         d = self.data
         if type(after) is not int or not 0 <= after <= d["cursor"]:
@@ -172,6 +202,10 @@ class Handoff:
             "request",
             "credential",
         }
+        if d["request"]["version"] == 2:
+            fields.add("expense_profile")
+            if payload.get("expense_profile") != d["request"]["descriptor"]["profile"]:
+                reject("unsupported_worker")
         reply = dict(ok=True, request=d["request"])
         if payload.keys() == fields | {"phase", "result"}:
             phase, result = payload["phase"], payload["result"]
@@ -197,11 +231,13 @@ class Handoff:
             if d[field] in ("queued", "dispatched"):
                 if phase == "fork":
                     self.check_seed()
+                self._require_live_grant()
                 if preflight:
                     return dict(reply, ready=True)
                 retry = d[field] == "dispatched"
                 if not retry:
                     self.transition(phase, "dispatched")
+                    self._require_live_grant()
                 return dict(reply, phase=phase, seed=d["seed"], retry=retry)
         # A visible terminal state is not proof that the rename was durable.
         for phase, field in (("cleanup", "cleanup"), ("fork", "state")):

@@ -152,6 +152,10 @@ class PrivateHandoff(socketserver.UnixStreamServer):
         if not isinstance(action, str) or action not in HANDOFF_ROLES:
             return failure("invalid_request")
         fields = {"action", "op_id", "credential"}
+        if self._request["version"] == 2:
+            fields.add("expenses")
+            if payload.get("expenses") is not True:
+                return failure("invalid_request")
         if action == "events" and "after" in payload:
             fields.add("after")
         if payload.keys() != fields:
@@ -241,7 +245,13 @@ def _valid_snapshot(result: object, op_id: str, after: int) -> bool:
 
 
 def exchange(
-    endpoint: Path, action: str, op_id: str, credential: str, after: int = 0
+    endpoint: Path,
+    action: str,
+    op_id: str,
+    credential: str,
+    after: int = 0,
+    *,
+    expenses: bool = False,
 ) -> dict[str, Any]:
     if action not in HANDOFF_ROLES or not re.fullmatch(r"op-[0-9a-f]{32}", op_id):
         return failure("invalid_request")
@@ -250,6 +260,8 @@ def exchange(
     if not re.fullmatch(r"[0-9a-f]{64}", credential):
         return failure("permission_denied")
     payload: dict[str, Any] = dict(action=action, op_id=op_id, credential=credential)
+    if expenses:
+        payload["expenses"] = True
     if action == "events":
         payload["after"] = after
     try:
@@ -272,6 +284,7 @@ def exchange(
         if (
             reply.get("ok") is True
             and _valid_snapshot(result, op_id, after)
+            and result["request"]["version"] == (2 if expenses else 1)
             and credential not in json.dumps(result)
         ):
             return {"ok": True, "result": result}

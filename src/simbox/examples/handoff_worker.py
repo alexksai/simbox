@@ -100,19 +100,42 @@ def main() -> int:
     """Never propagate argument, broker or filesystem diagnostics containing private data."""
     if sys.argv[1:] in (["--help"], ["-h"]):
         sys.stdout.write(
-            "Usage: python -I -m simbox.examples.handoff_worker ORIGIN OP_ID REQUEST_SHA256 "
+            "Usage: python -I -m simbox.examples.handoff_worker [--expenses] ORIGIN OP_ID "
+            "REQUEST_SHA256 "
             "FILE_SHA256\nPoll once from the private directory containing worker.json. "
             "Use the operator's trusted values. Never pass credentials as arguments.\n"
         )
         return 0
     try:
-        origin, op, binding, checksum = sys.argv[1:]
+        expenses = sys.argv[1:2] == ["--expenses"]
+        origin, op, binding, checksum = sys.argv[2:] if expenses else sys.argv[1:]
         bundle = _load(origin, op, binding, checksum)
+        approval = None
+        if expenses:
+            from simbox.examples.expenses.transfer import local_approval
+
+            approval = local_approval()
+            request = bundle["request"]
+            if (
+                request["version"] != 2
+                or request["descriptor"] != approval.descriptor()
+                or request["artifact_id"] != approval.archive_sha256
+            ):
+                raise ValueError
+            os.umask(0o077)
+        elif bundle["request"].get("version", 1) != 1:
+            raise ValueError
     except Exception:
         return _failure("invalid_input", 2)
     try:
         reply = run_handoff_once(
-            Path("."), origin, bundle["key"], bundle["session"], bundle["request"], bundle["worker"]
+            Path("."),
+            origin,
+            bundle["key"],
+            bundle["session"],
+            bundle["request"],
+            bundle["worker"],
+            expense=approval,
         )
         if reply.get("ok") is not True or reply.get("request") != bundle["request"]:
             raise ValueError

@@ -19,6 +19,7 @@ from simbox.examples.expenses.handoff import (
     produce_expenses,
     verified_expenses,
 )
+from simbox.fabric.expense_handoff import ExpenseApproval
 from simbox.fabric.state_fork import fork_simstate
 from simbox.paths import SimboxPaths
 
@@ -56,16 +57,34 @@ def _identity(name: str) -> ExpenseIdentity:
     return ExpenseIdentity(**fields)
 
 
-def _transfer(produce: bool) -> str | None:
-    """Return the digest, or None if atomic no-replace publication is unavailable."""
-    home = Path.cwd()
-    info = home.stat()
+def _inventory() -> ExpenseIdentity:
+    info = Path.cwd().stat()
     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError
     if _read("version", 256) != (get_version() + "\n").encode():
         raise ValueError
+    return _identity("inventory.json")
+
+
+def local_approval() -> ExpenseApproval:
+    """Read independently provisioned pins in a private working directory."""
+    return ExpenseApproval(
+        _inventory(), _read("approved.sha256", 65).decode("ascii").removesuffix("\n")
+    )
+
+
+def approved_checkpoint() -> tuple[ExpenseApproval, bytes]:
+    approval = local_approval()
+    archive = _read("coffee.simstate", 16384)
+    approval.verify(Path.cwd(), archive)
+    return approval, archive
+
+
+def _transfer(produce: bool) -> str | None:
+    """Return the digest, or None if atomic no-replace publication is unavailable."""
+    home = Path.cwd()
     paths = SimboxPaths(home=home)
-    expected = _identity("inventory.json")
+    expected = _inventory()
     if produce:
         archive = produce_expenses(
             paths,

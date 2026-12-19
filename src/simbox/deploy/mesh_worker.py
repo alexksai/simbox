@@ -32,6 +32,7 @@ from simbox.core.fs import atomic_write_bytes, atomic_write_json, read_bounded_r
 from simbox.core.net import read_bounded_stream
 from simbox.core.subproc import run_process_group_bounded
 from simbox.core.validate import has_control_chars, has_surrogates, strict_json_loads
+from simbox.deploy.expense_fork import cleanup_expense_fork, create_expense_fork
 from simbox.errors import FabricError, SimboxError, SubprocessError
 from simbox.fabric.artifacts import ArtifactStore
 from simbox.fabric.cas_transfer import (
@@ -44,6 +45,7 @@ from simbox.fabric.cas_transfer import (
     validate_cas_artifact_id,
 )
 from simbox.fabric.drivers import build_default_registry
+from simbox.fabric.expense_handoff import ExpenseApproval
 from simbox.fabric.handoff import digest, reject, synthetic_seed, validate_request
 from simbox.fabric.mesh_protocol import (
     DEFAULT_EXEC_TIMEOUT_SECONDS,
@@ -3375,6 +3377,8 @@ def run_handoff_once(
     session: Mapping[str, Any],
     request: dict[str, Any],
     credential: str,
+    *,
+    expense: ExpenseApproval | None = None,
 ) -> dict[str, Any]:
     """Poll one explicitly approved run using an established outbound mesh session."""
     body = validate_request(request)
@@ -3384,6 +3388,24 @@ def run_handoff_once(
     ):
         reject("invalid_session")
     poll = dict(session, action="handoff", request=body, credential=credential)
+    if body["version"] == 2:
+        if (
+            expense is None
+            or expense.archive_sha256 != body["artifact_id"]
+            or expense.descriptor() != body["descriptor"]
+        ):
+            reject("expense_not_approved")
+        poll["expense_profile"] = body["descriptor"]["profile"]
+        home = home.absolute()
+        info = home.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700
+        ):
+            reject("unsafe_workspace")
+    elif expense is not None:
+        reject("invalid_request")
     # Authorize the exact scope without dispatching. A retry must not be
     # able to overtake the first dispatch before its journal exists.
     check = mesh_exchange(origin, "poll", key, dict(poll, preflight=True))
@@ -3399,6 +3421,10 @@ def run_handoff_once(
         workspace.mkdir(mode=0o700, exist_ok=True)
         if workspace.is_symlink() or not workspace.is_dir():
             reject("unsafe_workspace")
+        if expense is not None:
+            info = workspace.lstat()
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                reject("unsafe_workspace")
         _fsync_dir_strict(workspace.parent)
     fd = os.open(workspace, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
@@ -3428,13 +3454,25 @@ def run_handoff_once(
                         seed = base64.b64decode(encoded, validate=True)
                     except ValueError:
                         reject("invalid_seed")
-                    if digest(seed) != body["artifact_id"] or seed != synthetic_seed(home):
+                    if (
+                        digest(seed) != body["artifact_id"]
+                        or (expense is None and seed != synthetic_seed(home))
+                        or (
+                            expense is not None
+                            and (len(seed) > 16384 or base64.b64encode(seed).decode() != encoded)
+                        )
+                    ):
                         reject("invalid_seed")
                 atomic_write_json(journal, dict(saved, result="started"), mode=0o600)
                 _fsync_dir_strict(workspace)
                 try:
-                    _execute_handoff(workspace, phase, seed)
-                except OSError:
+                    if expense is None:
+                        _execute_handoff(workspace, phase, seed)
+                    elif phase == "fork":
+                        saved["owned"] = create_expense_fork(workspace, seed, expense)
+                    else:
+                        cleanup_expense_fork(workspace, fd, body)
+                except (OSError, SimboxError, ValueError):
                     pass  # The rename or unlink may already have committed.
                 else:
                     saved["result"] = "completed"
