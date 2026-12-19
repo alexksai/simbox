@@ -23,6 +23,7 @@ UID = "00000000-1111-2222-3333-444444444444"
         "boot",
         "freeze",
         "thaw",
+        "double-error",
         "stop",
         "reboot",
         "signal-record",
@@ -41,7 +42,9 @@ UID = "00000000-1111-2222-3333-444444444444"
         "helper-after",
     ],
 )
-def test_offline_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+def test_offline_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     native = create_autospec(live.NativeSimulatorClient, instance=True)
     turbo = create_autospec(live.NativeTurboClient, instance=True)
     native.status.return_value.ready = fault != "unready"
@@ -147,6 +150,8 @@ def test_offline_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, faul
             "expected_record": record,
             "expected_cgroup": (control, stat.st_dev, stat.st_ino),
         }
+        if fault == "double-error":
+            raise RuntimeError("/private/70001/secret")
         turbo.list_frozen_devices.return_value = []
         if fault != "stuck" or actions.count("freeze") != 3:
             events.write_text("populated 1\nfrozen 0\n")
@@ -157,6 +162,16 @@ def test_offline_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, faul
     native.stop_device.side_effect = stop
     turbo.freeze_device.side_effect = freeze
     turbo.thaw_device.side_effect = thaw
+    if fault == "double-error":
+        with pytest.raises(RuntimeError):
+            live.exercise(native, turbo, folder, UID)
+        assert capsys.readouterr().err.splitlines() == [
+            "Lifecycle failed during first thaw",
+            "Cleanup failed during thaw, quarantine host",
+        ]
+        assert turbo.thaw_device.call_count == 2
+        native.stop_device.assert_not_called()
+        return
     if fault in {"events", "stuck"}:
         from types import SimpleNamespace
 
@@ -423,7 +438,40 @@ def test_freeze_after_preflight(
     assert not (paths.native_freeze_dir / f"{live.NAME}.json").exists()
 
 
-@pytest.mark.parametrize("fault", ["member", "child", "reuse", "gone", "unlink", "valid"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "member",
+        "child",
+        "reuse",
+        "gone",
+        "unlink",
+        "valid",
+        "zombie",
+        "live",
+        "dead",
+        "uid",
+        "path",
+        "alias",
+        "ambiguous",
+        "lost",
+        "missing",
+        "all",
+        "listed",
+        "recovery",
+        "swap",
+        "moved-live",
+        "z-unlink",
+        "unreadable",
+        "threads",
+        "duplicate",
+        "intent",
+        "late-loss",
+        "refreeze",
+        "reaped",
+        "signal",
+    ],
+)
 def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     import json
 
@@ -441,28 +489,90 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
     st = group.stat()
     pin = (control, st.st_dev, st.st_ino)
     record = live.FrozenDeviceRecord(
-        live.NAME, "cgroup_v2", "now", str(control), ((70001, 555),), st.st_dev, st.st_ino, UID
+        live.NAME,
+        "cgroup_v2",
+        "now",
+        str(control),
+        ((70001, 555), (70002, 666)),
+        st.st_dev,
+        st.st_ino,
+        UID,
+        thaw_recovery_needed=fault == "recovery",
     )
     paths = live.SimboxPaths(tmp_path / "home")
     paths.native_freeze_dir.mkdir(parents=True)
     state = paths.native_freeze_dir / f"{live.NAME}.json"
+    if fault == "signal":
+        record = replace(
+            record, method="sigstop", cgroup_freeze_file=None, cgroup_dev=None, cgroup_ino=None
+        )
     state.write_text(json.dumps(record.to_dict()))
     client = live.NativeTurboClient(paths=paths)
-    monkeypatch.setattr(
-        pool,
-        "read_proc_uid_state_and_starttime",
-        lambda *a, **kw: (os.geteuid(), "S", 556 if fault == "reuse" else 555),
-    )
+    proc = tmp_path / "proc"
+    for pid, start in record.pids:
+        folder = proc / str(pid)
+        folder.mkdir(parents=True)
+        zombie = pid == 70002
+        uid = os.geteuid() + int(zombie and fault == "uid")
+        (folder / "status").write_text(f"Uid: {uid}\t{os.geteuid()}\t0\t0\n")
+        mode = "Z" if zombie or fault == "all" else "S"
+        if zombie:
+            mode = {"live": "S", "dead": "X", "valid": "S", "unlink": "S"}.get(fault, mode)
+            start += int(fault == "reuse")
+        threads = 2 if zombie and fault == "threads" else 1
+        (folder / "stat").write_text(f"{pid} (fake) {mode} " + "0 " * 16 + f"{threads} 0 {start}")
+        rel = f"0::/{group.name}"
+        if zombie:
+            rel = {
+                "path": f"0::/other/{group.name}",
+                "alias": rel + " ",
+                "ambiguous": rel + "\n0::/other",
+            }.get(fault, rel)
+        elif fault == "moved-live":
+            rel = "0::/other"
+        (folder / "cgroup").write_text(rel + "\n")
+    if fault in {"valid", "unlink", "listed"}:
+        members.write_text("70001\n70002\n")
+    if fault == "intent":
+        intent = pool._write_thaw_intent(
+            paths.native_freeze_dir,
+            clean_dev=live.NAME,
+            state_file=state,
+            record_sha256=pool.hash_freeze_record_bytes(state.read_bytes()),
+            record_fingerprint=pool.freeze_record_fingerprint(record),
+            device_uuid=UID,
+        )
+    if fault == "duplicate":
+        members.write_text("70001\n70001\n")
+    if fault == "swap":
+        members.write_text("70001\n70003\n")
+    if fault == "all":
+        members.write_text("")
+    if fault == "missing":
+        (folder / "stat").unlink()
+    if fault == "unreadable":
+        (folder / "cgroup").unlink()
+    if fault in {"lost", "late-loss"}:
+        original_open = os.open
+
+        def lose_identity(path: Path, *args: object, **kwargs: object) -> int:
+            fd = original_open(path, *args, **kwargs)
+            if path == (folder / "cgroup" if fault == "lost" else "cgroup.procs"):
+                (folder / "stat").unlink(missing_ok=True)
+            return fd
+
+        monkeypatch.setattr(os, "open", lose_identity)
     if fault == "gone":
         group.rename(tmp_path / "old")
         group.mkdir()
         control.write_text("1\n")
-    if fault == "unlink":
+    if fault in {"unlink", "z-unlink"}:
         unlink = Path.unlink
 
         def fail(path: Path, **kw: bool) -> None:
             if path == state:
-                members.write_text("70003\n")
+                if fault == "unlink":
+                    members.write_text("70003\n")
                 raise PermissionError
             unlink(path, **kw)
 
@@ -481,13 +591,48 @@ def test_pinned_thaw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
             expected_cgroup=pin,
         )
 
-    if fault == "valid":
+    if fault in {"refreeze", "reaped"}:
+        from unittest.mock import Mock
+
+        (group / "cgroup.events").write_text("populated 1\nfrozen 1\n")
+        survivor = proc / "70001"
+        (survivor / "cmdline").write_bytes(b"/usr/bin/x86sim\0--helper\0")
+        (survivor / "environ").write_bytes(f"SIMULATOR_UDID={UID}\0".encode())
+        monkeypatch.setattr(client, "_probe_device_uuid", Mock(return_value=UID))
+        monkeypatch.setattr(
+            client,
+            "_collect_ps_discovery_hints",
+            Mock(return_value=([70001, 70002], frozenset({UID}), dict(record.pids))),
+        )
+        thaw()
+        if fault == "reaped":
+            folder.rename(tmp_path / "reaped")
+        second = client.freeze_device(
+            live.NAME,
+            proc_root=proc,
+            cgroup_root=tmp_path,
+            expected_uuid=UID,
+            exclusive_cgroup=True,
+            require_cgroup=True,
+            expected_cgroup=pin,
+        )
+        assert second.pids == record.pids[:1]
+        assert control.read_text() == "1\n"
+        assert client.list_frozen_devices(strict=True) == [second]
+        return
+    if fault in {"valid", "zombie"}:
         thaw()
         assert not state.exists()
     else:
         with pytest.raises(IphoneBridgeError):
             thaw()
         assert state.exists()
-        if fault == "unlink":
+        if fault == "intent":
+            assert intent.exists()
+        if fault not in {"unlink", "z-unlink"}:
+            assert json.loads(state.read_text()) == record.to_dict()
+        if fault in {"unlink", "z-unlink"}:
             assert client.list_frozen_devices(strict=True)[0].thaw_recovery_needed
-    assert control.read_text() == ("0\n" if fault in {"valid", "unlink"} else "1\n")
+    assert control.read_text() == (
+        "0\n" if fault in {"valid", "unlink", "zombie", "z-unlink"} else "1\n"
+    )

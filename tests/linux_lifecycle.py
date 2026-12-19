@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 import time
@@ -156,44 +157,68 @@ def exercise(
     )
     check(not turbo.list_frozen_devices(strict=True), "Existing freeze state")
     require_idle("before boot")
+    stage = "boot"
     try:
         boot()
+        stage = "scope discovery"
         pids = discover_device_pids(NAME, expected_uuid=uid)
         pin = find_dedicated_cgroup(pids, NAME, required=True)
         if pin is None:
             raise RuntimeError("No dedicated writable cgroup")
         observe(pin, False)
+        stage = "first freeze"
         first = freeze()
+        stage = "first thaw"
         thaw(first)
         # Regression #MAIN-2: no polling, inventory call or delay before refreeze.
+        stage = "immediate refreeze"
         second = freeze()
+        stage = "second thaw"
         thaw(second)
+        stage = "second thaw observation"
         observe(pin, False)
         sys.stdout.write(
             "Immediate thaw write acknowledged and refreeze requested without polling\n"
         )
         # The immediate pair proves write ordering only. Observe both edges separately.
         for cycle in (1, 2):
-            thaw(freeze())
+            stage = f"cycle {cycle} freeze"
+            record = freeze()
+            stage = f"cycle {cycle} thaw"
+            thaw(record)
+            stage = f"cycle {cycle} observation"
             observe(pin, False)
             sys.stdout.write(f"Cycle {cycle} observed populated kernel frozen 1 then 0\n")
+        stage = "Home check"
         wait(True)
+        stage = "stop"
         native.stop_device(NAME, timeout=60)
         wait(False)
+        stage = "reboot"
         require_idle("before reboot")
         boot()
+    except BaseException:
+        sys.stderr.write(f"Lifecycle failed during {stage}\n")
+        raise
     finally:
-        inventory()
-        records = turbo.list_frozen_devices(strict=True)
-        check(len(records) <= 1, "Ambiguous freeze scope")
-        for record in records:
-            thaw(record)
-        row = inventory()
-        if row.state.lower() not in {"stopped", "shutdown", "off"} or row.processes:
-            native.stop_device(NAME, timeout=60)
-        wait(False)
-        check(not turbo.list_frozen_devices(strict=True), "Freeze state remains")
-        require_idle("after cleanup")
+        cleanup_stage = "inventory"
+        try:
+            inventory()
+            records = turbo.list_frozen_devices(strict=True)
+            check(len(records) <= 1, "Ambiguous freeze scope")
+            for record in records:
+                cleanup_stage = "thaw"
+                thaw(record)
+            cleanup_stage = "stop and verification"
+            row = inventory()
+            if row.state.lower() not in {"stopped", "shutdown", "off"} or row.processes:
+                native.stop_device(NAME, timeout=60)
+            wait(False)
+            check(not turbo.list_frozen_devices(strict=True), "Freeze state remains")
+            require_idle("after cleanup")
+        except BaseException:
+            sys.stderr.write(f"Cleanup failed during {cleanup_stage}, quarantine host\n")
+            raise
 
 
 def main() -> None:
@@ -249,4 +274,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Library warnings and tracebacks can carry host paths and process details.
+    logging.disable(logging.CRITICAL)
+    try:
+        main()
+    except (Exception, KeyboardInterrupt):
+        raise SystemExit("Lifecycle aborted") from None

@@ -35,13 +35,27 @@ stops, immediately reboots and stops again.
 Preflight captures the control path and the opened directory’s device and
 inode. Every freeze, thaw and unlink-error refreeze uses that identity.
 Keep manager exclusivity through cleanup. Membership checks cannot prevent
-concurrent migration. Strict thaw and refreeze require the recorded process
-owners and start times, exact membership and no child groups. An uncertain
-freeze can leave a UUID-bound recovery record. Cleanup uses the same checks
-before releasing that scope. A missing or changed scope leaves the record
+concurrent migration. Freeze and recovery refreeze require exact membership.
+A recovery flag or active thaw intent also requires the full recorded set.
+
+For normal pinned thaw only, the runner can release a childless scope when
+`cgroup.procs` lists exactly the nonempty set of remaining live members.
+Every omitted PID must still be readable as an unreaped zombie (state `Z`,
+one thread). A listed zombie or a leader with surviving threads blocks thaw.
+For every recorded PID, the runner checks real UID, start time and state
+around an exact match of the unified cgroup path. It repeats these checks
+after reading membership. Missing, reaped, moved or ambiguous identities
+block the write. A successful thaw retires the full record. The immediate
+refreeze discovers its own targets. No check here establishes why a prior
+kernel event changed.
+
+An uncertain freeze can leave a UUID-bound recovery record. Cleanup uses
+the same pinned thaw rules. A missing or changed scope leaves the record
 for investigation. Do not redirect recovery to a replacement scope.
 If inventory, identity or recovery is uncertain, quarantine the host and inspect
-it before disposal. The runner leaves the private files for inspection.
+it before disposal. The runner reports the failing lifecycle stage and any
+cleanup failure separately. Preserve the private files for inspection.
+A surviving record alone cannot prove that the scope remains frozen.
 
 Keep UTC, exact source SHA, engine digest, runtime, host, timings, exit status
 and cleanup outcome together privately. Only a successful manual run counts

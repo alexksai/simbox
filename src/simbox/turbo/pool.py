@@ -69,6 +69,7 @@ from simbox.turbo.freeze import (
     parse_thaw_intent,
     pid_uuid_binding,
     pidfd_send_signal,
+    pinned_thaw_members,
     probe_pid_liveness_independent,
     read_bounded_json_file,
     read_bounded_json_with_bytes,
@@ -1185,9 +1186,25 @@ def _strict_members(
     expected_cgroup: tuple[Path, int, int] | None,
     record: FrozenDeviceRecord,
     proc_root: Path | None,
+    *,
+    normal_thaw: bool = False,
+    cgroup_root: Path | None = None,
 ) -> dict[str, Any]:
     if expected_cgroup is None:
         return {}
+    if normal_thaw:
+        freeze_file = expected_cgroup[0]
+
+        def verified_members() -> frozenset[int]:
+            return pinned_thaw_members(
+                record, freeze_file, proc_root=proc_root, cgroup_root=cgroup_root
+            )
+
+        return {
+            "allowed_pids": verified_members(),
+            "exact_members": True,
+            "recheck_members": verified_members,
+        }
     for pid, start in record.pids:
         info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
         if info is None or info[0] != os.geteuid() or info[2] != start:
@@ -2973,7 +2990,17 @@ class TurboPoolMixin(TurboAutomationMixin):
                             device_name=clean_dev,
                             cgroup_root=cgroup_root,
                             expected_identity=expected_id,
-                            **_strict_members(expected_cgroup, record, proc_root),
+                            **_strict_members(
+                                expected_cgroup,
+                                record,
+                                proc_root,
+                                normal_thaw=not (
+                                    prior_intent_active
+                                    or record.thaw_recovery_needed
+                                    or (expected_record and expected_record.thaw_recovery_needed)
+                                ),
+                                cgroup_root=cgroup_root,
+                            ),
                         )
                         cgroup_unfrozen = True
                         call_left_running = True

@@ -407,6 +407,7 @@ def _read_bounded_sysfs_text(
     max_bytes: int = 16384,
     raise_on_io_error: bool = False,
     raise_on_enoent: bool = False,
+    exact: bool = False,
 ) -> str | None:
     open_flags = (
         os.O_RDONLY
@@ -425,6 +426,10 @@ def _read_bounded_sysfs_text(
                 break
             chunks.append(chunk)
             total += len(chunk)
+        if exact:
+            if total == max_bytes:
+                return None
+            return b"".join(chunks).decode("utf-8", errors="surrogateescape")
         return b"".join(chunks).decode("utf-8", errors="replace").strip()
     except OSError as exc:
         if raise_on_enoent and exc.errno in {errno.ENOENT, errno.ESRCH}:
@@ -1312,6 +1317,7 @@ def _read_proc_uid_state_and_starttime(
     *,
     proc_root: Path | None = None,
     raise_on_io_error: bool = False,
+    strict: bool = False,
 ) -> tuple[int, str, int] | None:
     """Return (real_uid, proc_state, starttime_ticks) for a live Linux PID, or None."""
     if isinstance(pid, bool) or not isinstance(pid, int) or not (1 < pid <= _MAX_LINUX_PID):
@@ -1321,17 +1327,24 @@ def _read_proc_uid_state_and_starttime(
         root / str(pid) / "status",
         max_bytes=8192,
         raise_on_io_error=raise_on_io_error,
+        exact=strict,
     )
     stat_txt = _read_bounded_sysfs_text(
         root / str(pid) / "stat",
         max_bytes=4096,
         raise_on_io_error=raise_on_io_error,
+        exact=strict,
     )
     if status_txt is None or stat_txt is None:
         return None
     if not status_txt or not stat_txt:
         if raise_on_io_error:
             raise OSError(errno.EIO, f"Empty procfs status or stat for PID {pid}")
+        return None
+    if strict and (
+        not stat_txt.startswith(f"{pid} (")
+        or sum(line.startswith("Uid:") for line in status_txt.splitlines()) != 1
+    ):
         return None
     uid_val: int | None = None
     for line in status_txt.splitlines():
@@ -1357,6 +1370,9 @@ def _read_proc_uid_state_and_starttime(
             raise OSError(errno.EIO, f"Truncated /proc/{pid}/stat for PID {pid}")
         return None
     state_char = after[0]
+    # Field 20 counts threads. A zombie leader can still have live siblings.
+    if strict and state_char == "Z" and after[17] != "1":
+        return None
     if len(state_char) != 1 or not state_char.isascii() or not state_char.isalpha():
         if raise_on_io_error:
             raise OSError(errno.EIO, f"Malformed state field in /proc/{pid}/stat")
@@ -1475,6 +1491,38 @@ def _probe_pid_liveness_independent(
             return "permission_denied"
         return "unknown"
     return "live"
+
+
+def pinned_thaw_members(
+    record: FrozenDeviceRecord,
+    freeze_file: Path,
+    *,
+    proc_root: Path | None,
+    cgroup_root: Path | None,
+) -> frozenset[int]:
+    """Only an unreaped zombie can be absent from the pinned leaf's process list."""
+    root = cgroup_root or _SYS_CGROUP_ROOT
+    if not freeze_file.parent.is_relative_to(root):
+        raise IphoneBridgeError("Dedicated cgroup path changed")
+    expected = "0::/" + freeze_file.parent.relative_to(root).as_posix()
+    live: set[int] = set()
+    for pid, start in record.pids:
+        before = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
+        if before is None or before[0] != os.geteuid() or before[2] != start:
+            raise IphoneBridgeError("Dedicated cgroup process identity changed")
+        path = _read_bounded_sysfs_text(
+            (proc_root or _PROC_ROOT) / str(pid) / "cgroup", max_bytes=4096, exact=True
+        )
+        if path is None or path.removesuffix("\n") != expected:
+            raise IphoneBridgeError("Dedicated cgroup process path changed")
+        after = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
+        if after != before or before[1] not in "RSDTtIZ":
+            raise IphoneBridgeError("Dedicated cgroup process state changed")
+        if before[1] != "Z":
+            live.add(pid)
+    if not live:
+        raise IphoneBridgeError("Dedicated cgroup has no verified live members")
+    return frozenset(live)
 
 
 def _read_proc_cgroup_v2_relpath(
@@ -2196,6 +2244,7 @@ def _open_dedicated_cgroup_handles(
     open_mode: int = os.O_WRONLY,
     allowed_pids: frozenset[int] | None = None,
     exact_members: bool = False,
+    reject_duplicates: bool = False,
     expected_identity: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Validate and open ``(freeze_fd, cg_dir_fd, st_dev, st_ino)`` via zero-symlink traversal."""
@@ -2316,6 +2365,8 @@ def _open_dedicated_cgroup_handles(
                         f"Refusing to freeze cgroup {leaf_dir_name!r}: "
                         f"contains non-device PID {tok!r}",
                     )
+                if reject_duplicates and cg_pid in seen_members:
+                    raise IphoneBridgeError("Ambiguous dedicated cgroup membership")
                 seen_members.add(cg_pid)
             if exact_members and seen_members != allowed_pids:
                 raise IphoneBridgeError("Dedicated cgroup membership changed")
@@ -2908,6 +2959,7 @@ def _write_cgroup_freeze_value(
     allowed_pids: frozenset[int] | None = None,
     wait_frozen_timeout: float | None = None,
     exact_members: bool = False,
+    recheck_members: Callable[[], frozenset[int]] | None = None,
     expected_identity: tuple[int, int] | None = None,
     out_identity: list[tuple[int, int]] | None = None,
 ) -> tuple[int, int]:
@@ -2960,10 +3012,13 @@ def _write_cgroup_freeze_value(
                 open_mode=os.O_WRONLY,
                 allowed_pids=allowed_pids,
                 exact_members=exact_members,
+                reject_duplicates=recheck_members is not None,
                 expected_identity=expected_identity,
             )
             fd_slots[0] = cg_dir_fd
             fd_slots[1] = fd
+        if recheck_members is not None and recheck_members() != allowed_pids:
+            raise IphoneBridgeError("Dedicated cgroup membership changed")
         payload = f"{value}\n".encode("ascii")
         if value == "1" and out_identity is not None:
             out_identity.clear()
