@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from typing import TYPE_CHECKING, Any
 
 from simbox.cli.common import (
@@ -159,7 +160,7 @@ def register_state_parsers(
         description=_CHECKPOINT_WARNING,
         parents=[child_json],
         allow_abbrev=False,
-        help="Save a writable fork as a new .simstate archive without replacing existing files.",
+        help="Save a writable fork without replacing existing files. " + _CHECKPOINT_WARNING,
     )
     checkpoint.add_argument("name", help="Workspace name under SIMBOX_HOME/state-forks.")
     checkpoint.add_argument("dest", help="New .simstate archive path outside state-forks.")
@@ -341,6 +342,7 @@ def handle_state_command(
         return 0
 
     if cmd == "checkpoint":
+        print(f"Warning: {_CHECKPOINT_WARNING}", file=sys.stderr, flush=True)
         fixture = resolve_attr("checkpoint_simstate")(
             paths,
             require_cli_path(args.dest, "dest", err_cls=FabricError),
@@ -361,7 +363,6 @@ def handle_state_command(
                 domain="state",
             )
         else:
-            print_output(f"Warning: {_CHECKPOINT_WARNING}")
             print_output(f"Checkpointed {args.name} as {fixture.state_id} -> {args.dest}")
         return 0
 

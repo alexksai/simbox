@@ -770,6 +770,9 @@ class SimstateFixture:
             items, environment = _decode_overrides(
                 data.pop("fixture_hashes", None), fixture_members or {}
             )
+        for key in ("parent_state_id", "parent_sha256"):
+            if key in data and data[key] is None:
+                raise FabricError(f"Invalid null {key} in state.json")
         unknown = sorted(set(data.keys()) - _SIMSTATE_ALLOWED_KEYS)
         if unknown:
             raise FabricError(f"Unknown keys in state.json: {', '.join(unknown)}")
