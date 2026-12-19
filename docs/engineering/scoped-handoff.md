@@ -466,17 +466,29 @@ rebuild the approved archive before accepting its contents. The worker
 verifies all three child file hashes and retains a read-only parent under
 the operation's private expenses home. Any local consumer must take the
 same exclusive flock on the operation directory and finish before cleanup.
-Edit only the child files in place. New entries, replaced inodes and symlinks
-require local reconciliation.
+Edit only the three child documents in place. The worker needs a filesystem
+that supports hard links and directory fsync. It keeps a second link to each
+regular file in the private sibling directory `expense-links` until cleanup.
+These links preserve file identity across worker restarts and share edits.
+Leave the links, metadata and journals to the worker. This assumes trusted
+same-UID consumers who respect the lock. It cannot prevent deliberate
+tampering by that UID.
+
+Cleanup checks the entire tree and all six link pairs before removing
+anything. Replaced files, extra entries or links, symlinks and older journals
+without link evidence require local reconciliation. Interrupted removal can
+leave files in either directory. Inspect both under the operation lock.
 
 ```bash
 simbox mesh handoff events --expenses --socket "$socket" --op-id "$op" --after 0 < view
-# After a terminal fork, queue cleanup and run the worker again.
+# Queue cleanup only if the fork completed and the grant is still live.
+# For incomplete or uncertain forks, reconcile locally instead.
 simbox mesh handoff cleanup --expenses --socket "$socket" --op-id "$op" < control
 ```
 
 Resume from the returned cursor and replace history from the snapshot on
-a gap. Verify cleanup completed before the ten-minute approval expires.
+a gap. Run the worker again for queued cleanup and verify completion before
+the ten-minute approval expires.
 Only the operator calls `server.mesh.handoff(request, grant.control, "revoke")`.
 Close `private` and retire the worker bundle and pairing. A receipt records
 the previous outcome. It never recreates a missing child. Preserve both

@@ -7,6 +7,8 @@ import json
 import os
 import stat
 import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +32,44 @@ _TREE = {
 }
 
 
+_REFS = "expense-links"
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _entries(fd: int) -> set[str]:
+    # Btrfs can hide new entries on a reused open directory description.
+    # Reopen the pinned directory for each pass without resolving its path.
+    listing = os.open(".", _DIRECTORY, dir_fd=fd)
+    try:
+        return set(os.listdir(listing))
+    finally:
+        os.close(listing)
+
+
+@contextmanager
+def _directory(parent: int, name: str) -> Iterator[int]:
+    fd = os.open(name, _DIRECTORY, dir_fd=parent)
+    try:
+        yield fd
+        if not os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False)):
+            reject("fork_replaced")
+    finally:
+        os.close(fd)
+
+
+def _roots(fd: int, refs: int) -> dict[str, list[int]]:
+    records = {}
+    for name, descriptor in (("", fd), (_REFS, refs)):
+        info = os.fstat(descriptor)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            reject("unsafe_fork")
+        records[name] = [info.st_dev, info.st_ino]
+    return records
+
+
 def _walk(
     fd: int,
+    refs: int,
     tree: dict[str, Any],
     records: dict[str, list[int]],
     *,
@@ -39,14 +77,7 @@ def _walk(
     remove: bool = False,
     prefix: str = "",
 ) -> None:
-    # Btrfs can hide new entries on a reused open directory description.
-    # Reopen the pinned directory for each pass without resolving its path.
-    listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-    try:
-        entries = set(os.listdir(listing))
-    finally:
-        os.close(listing)
-    if entries != tree.keys():
+    if _entries(fd) != tree.keys():
         reject("unexpected_fork_entry")
     for name, children in tree.items():
         key = prefix + name
@@ -60,7 +91,13 @@ def _walk(
             if (
                 not os.path.samestat(before, info)
                 or info.st_uid != os.geteuid()
-                or (not children and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))
+                or (
+                    not children
+                    and (
+                        not stat.S_ISREG(info.st_mode)
+                        or (publish is not None and info.st_nlink != 1)
+                    )
+                )
             ):
                 reject("unsafe_fork")
             if publish is not None and key in publish:
@@ -79,7 +116,9 @@ def _walk(
             else:
                 records[key] = identity
             if children:
-                _walk(child, children, records, publish=publish, remove=remove, prefix=key + "/")
+                _walk(
+                    child, refs, children, records, publish=publish, remove=remove, prefix=key + "/"
+                )
             if publish is not None:
                 os.fchmod(
                     child, 0o700 if children else (0o400 if name == "parent.simstate" else 0o600)
@@ -87,14 +126,35 @@ def _walk(
                 os.fsync(child)
             if not os.path.samestat(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
                 reject("fork_replaced")
+            if not children:
+                # The fixed tree has unique basenames. Keep each inode alive
+                # between worker processes, even if its public name is removed.
+                if publish is not None:
+                    os.link(name, name, src_dir_fd=fd, dst_dir_fd=refs, follow_symlinks=False)
+                    os.fsync(child)
+                pin = os.stat(name, dir_fd=refs, follow_symlinks=False)
+                if (
+                    not stat.S_ISREG(pin.st_mode)
+                    or pin.st_uid != os.geteuid()
+                    or pin.st_nlink != 2
+                    or (publish is None and info.st_nlink != 2)
+                    or not os.path.samestat(info, pin)
+                ):
+                    reject("fork_replaced")
             if remove:
                 if children:
                     os.rmdir(name, dir_fd=fd)
                 else:
                     os.unlink(name, dir_fd=fd)
+                    os.unlink(name, dir_fd=refs)
         finally:
             os.close(child)
     os.fsync(fd)
+    if not prefix:
+        expected = set() if remove else {"parent.simstate", "fork.json", "state.json", *_DOCUMENTS}
+        if _entries(refs) != expected:
+            reject("unexpected_fork_entry")
+        os.fsync(refs)
 
 
 def create_expense_fork(
@@ -133,22 +193,21 @@ def create_expense_fork(
     for name in _DOCUMENTS:
         member = "files/Documents/" + name
         expected["state-forks/coffee/" + member] = fixture.member_hashes[member]
-    fd = os.open(slot, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root = os.open(workspace, _DIRECTORY)
     try:
-        info = os.fstat(fd)
-        records = {"": [info.st_dev, info.st_ino]}
-        if info.st_uid != os.geteuid():
-            reject("unsafe_fork")
-        _walk(fd, _TREE, records, publish=expected)
-        # Recheck even the earliest entries after publication. This still
-        # requires same-UID consumers to respect the operation lock.
-        current = {"": records[""]}
-        _walk(fd, _TREE, current)
-        if current != records or not os.path.samestat(info, slot.lstat()):
-            reject("fork_replaced")
+        os.mkdir(_REFS, mode=0o700, dir_fd=root)
+        os.fsync(root)
+        with _directory(root, "expenses") as fd, _directory(root, _REFS) as refs:
+            records = _roots(fd, refs)
+            _walk(fd, refs, _TREE, records, publish=expected)
+            # Recheck even the earliest entries after publication.
+            current = _roots(fd, refs)
+            _walk(fd, refs, _TREE, current)
+            if current != records:
+                reject("fork_replaced")
         return records
     finally:
-        os.close(fd)
+        os.close(root)
 
 
 def cleanup_expense_fork(workspace: Path, lock: int, request: dict[str, Any]) -> None:
@@ -164,19 +223,14 @@ def cleanup_expense_fork(workspace: Path, lock: int, request: dict[str, Any]) ->
         or not isinstance(saved.get("owned"), dict)
     ):
         reject("unknown_fork")
-    fd = os.open("expenses", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
-    try:
-        info = os.fstat(fd)
-        current = {"": [info.st_dev, info.st_ino]}
-        if current[""] != saved["owned"].get(""):
-            reject("fork_replaced")
-        _walk(fd, _TREE, current)
+    if _REFS not in saved["owned"]:
+        reject("unknown_fork")
+    with _directory(lock, "expenses") as fd, _directory(lock, _REFS) as refs:
+        current = _roots(fd, refs)
+        _walk(fd, refs, _TREE, current)
         if current != saved["owned"]:
             reject("fork_replaced")
-        _walk(fd, _TREE, current, remove=True)
-        if not os.path.samestat(info, os.stat("expenses", dir_fd=lock, follow_symlinks=False)):
-            reject("fork_replaced")
-        os.rmdir("expenses", dir_fd=lock)
-        os.fsync(lock)
-    finally:
-        os.close(fd)
+        _walk(fd, refs, _TREE, current, remove=True)
+    os.rmdir("expenses", dir_fd=lock)
+    os.rmdir(_REFS, dir_fd=lock)
+    os.fsync(lock)
