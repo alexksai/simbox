@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from http.client import HTTPException, RemoteDisconnected
@@ -22,6 +22,7 @@ from simbox.examples.cancellation.backend import (
     record,
     service,
 )
+from simbox.examples.cancellation.processes import launch
 from simbox.fabric.simstate import create_simstate
 from simbox.fabric.state_fork import fork_simstate
 from simbox.paths import SimboxPaths
@@ -77,11 +78,16 @@ class Client:
     path: Path
     session: Session
 
-    def set_online(self, online: bool) -> None:
+    def persist_online(self, online: bool) -> None:
         state = read(self.path)
         state["online"] = online
         atomic_write_json(self.path, state, mode=0o600)
-        record(self.path.parent, state["account"], "reconnect" if online else "disconnect")
+
+    def set_online(self, online: bool) -> None:
+        self.persist_online(online)
+        record(
+            self.path.parent, read(self.path)["account"], "reconnect" if online else "disconnect"
+        )
 
     def cancel(self) -> None:
         state = read(self.path)
@@ -163,6 +169,56 @@ def exercise(root: Path, revision: str, digest: str, *, unavailable: bool) -> di
                 record(root, role, "sync")
 
     views = {role: read(client.path)["view"] for role, client in clients.items()}
+    return outcome(root, revision, digest, views, confirmed)
+
+
+def exercise_processes(
+    root: Path, revision: str, digest: str, *, unavailable: bool
+) -> dict[str, Any]:
+    folders = {role: root / role for role in ROLES}
+    for role, folder in folders.items():
+        folder.mkdir(mode=0o700)
+        (root / f"{role}.json").rename(folder / "state.json")
+    with ExitStack() as stack:
+        clients = {
+            role: stack.enter_context(launch(folder, role)) for role, folder in folders.items()
+        }
+        driver = clients["driver"]
+        customer = clients["customer"]
+        with service(root) as sessions:
+            saved = driver.exchange("disconnect", sessions["driver"])
+            driver.finish()
+            record(root, "driver", "disconnect")
+            customer.exchange("cancel", sessions["customer"])
+        record(root, "customer", "uncertain")
+        record(root, "backend", "restart")
+        evidence = {"saved_cursor": saved, "resumed_cursor": None, "distinct_driver": False}
+        with service(root, unavailable=unavailable) as sessions:
+            confirmed = bool(customer.exchange("reconcile", sessions["customer"]))
+            record(root, "customer", "reconcile" if confirmed else "lookup-unavailable")
+            if confirmed:
+                for role in ("customer", "restaurant"):
+                    clients[role].exchange("sync", sessions[role])
+                    record(root, role, "sync")
+                resumed = stack.enter_context(launch(folders["driver"], "driver"))
+                if resumed.process.pid == driver.process.pid or resumed.cursor != saved:
+                    raise ValueError("driver restart mismatch")
+                evidence.update(resumed_cursor=resumed.cursor, distinct_driver=True)
+                resumed.exchange(revision, sessions["driver"])
+                record(root, "driver", "reconnect")
+                record(root, "driver", "sync")
+                resumed.exchange("stop")
+                resumed.finish()
+        for role in ("customer", "restaurant"):
+            clients[role].exchange("stop")
+            clients[role].finish()
+    views = {role: read(folder / "state.json")["view"] for role, folder in folders.items()}
+    return {**outcome(root, revision, digest, views, confirmed), "driver_restart": evidence}
+
+
+def outcome(
+    root: Path, revision: str, digest: str, views: dict[str, Any], confirmed: bool
+) -> dict[str, Any]:
     server = read(root / "backend.json")
     difference = first_difference(views, server) if confirmed else None
     if confirmed and (server["ledger"] != [REFUND] or server["refund_posts"] != 1):
@@ -180,7 +236,7 @@ def exercise(root: Path, revision: str, digest: str, *, unavailable: bool) -> di
     }
 
 
-def compare(*, unavailable: bool = False) -> dict[str, Any]:
+def compare(*, unavailable: bool = False, processes: bool = False) -> dict[str, Any]:
     home = SimboxPaths().home
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=home, prefix="cancellation-") as tmp:
@@ -198,13 +254,16 @@ def compare(*, unavailable: bool = False) -> dict[str, Any]:
             / "files/Documents"
             for revision in ("broken", "fixed")
         }
+        run = exercise_processes if processes else exercise
         broken, fixed = branches = [
-            exercise(folder, revision, digest, unavailable=unavailable)
+            run(folder, revision, digest, unavailable=unavailable)
             for revision, folder in forks.items()
         ]
         if sha256(snapshot.read_bytes()).hexdigest() != digest:
             raise ValueError("checkpoint changed")
     report: dict[str, Any] = {"scope": "synthetic-loopback", "branches": branches}
+    if processes:
+        report["execution"] = "synthetic-same-host-client-processes"
     if any(branch["status"] == "uncertain" for branch in branches):
         return {
             **report,

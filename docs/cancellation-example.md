@@ -31,4 +31,17 @@ python -m simbox.examples.cancellation --unavailable
 
 The lookup returns HTTP 503. Both branches report `uncertain` and issue no second refund. The test harness can inspect the ledger directly, but the customer must confirm the outcome through its own read-only lookup.
 
-Client instances and the restarted service run in one Python process. Offline status is simulated. The example removes its temporary forks under `SIMBOX_HOME` on exit. Save stdout to keep a report. Separate machines, installed mobile apps and independent browser access still require live verification.
+By default, client instances and the restarted service run in one Python process. Offline status is simulated. The example removes its temporary forks under `SIMBOX_HOME` on exit. Save stdout to keep a report. Separate machines, installed mobile apps and independent browser access still require live verification.
+
+## Run each client in a separate Linux process
+
+From the installed environment, run either command.
+
+```bash
+python -I -m simbox.examples.cancellation --processes
+python -I -m simbox.examples.cancellation --processes --unavailable  # expect exit 2
+```
+
+The controller hosts the loopback service and clock. Each synthetic client gets its own working directory and receives only its own session over a private socket. These trusted processes share a host and OS user. The directories do not sandbox hostile code.
+
+The driver exits after persisting its offline state. After confirmation, the controller checks the replacement driver's process ID and compares its loaded cursor with the saved value. Inspect `driver_restart` in each branch. A 503 stops the run before reconnect, leaving `resumed_cursor` null. Reports omit process IDs, paths and session keys.

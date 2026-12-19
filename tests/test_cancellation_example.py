@@ -182,3 +182,73 @@ def test_service_failure_is_not_a_simulated_lost_response(tmp_path: Path) -> Non
         pytest.raises(RemoteDisconnected),
     ):
         Client(root / "customer.json", sessions["customer"]).cancel()
+
+
+@pytest.mark.parametrize(("args", "code"), [((), 0), (("--unavailable",), 2)])
+def test_process_comparison_matches_default(
+    tmp_path: Path, args: tuple[str, ...], code: int
+) -> None:
+    report = run(tmp_path, "--processes", *args, code=code)
+    assert report.pop("execution") == "synthetic-same-host-client-processes"
+    for branch in report["branches"]:
+        assert branch.pop("driver_restart") == {
+            "distinct_driver": code == 0,
+            "saved_cursor": 0,
+            "resumed_cursor": 0 if code == 0 else None,
+        }
+    assert report == run(tmp_path, *args, code=code)
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, TimeoutError])
+def test_process_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+) -> None:
+    from simbox.examples.cancellation.processes import Participant
+    from simbox.examples.cancellation.scenario import compare
+
+    home = tmp_path / "private"
+    monkeypatch.setenv("SIMBOX_HOME", str(home))
+    monkeypatch.setenv("UNRELATED_SECRET", "unrelated")
+    children = []
+    exchange = Participant.exchange
+
+    def observe(self: Participant, action: str, session: Session | None = None) -> int:
+        if action == "ready":
+            children.append(self.process)
+        if action == "disconnect":
+            assert len({child.pid for child in children}) == 3
+            paths = set()
+            for child in children:
+                assert child.pid != os.getpid() and child.poll() is None
+                proc = Path(f"/proc/{child.pid}")
+                assert b"UNRELATED_SECRET" not in (proc / "environ").read_bytes()
+                folder = (proc / "cwd").resolve()
+                assert folder.is_relative_to(home)
+                assert list(folder.iterdir()) == [folder / "state.json"]
+                paths.add(folder.name)
+            assert paths == {"customer", "driver", "restaurant"}
+            if failure is TimeoutError:
+                self.channel.settimeout(0.01)
+                self.channel.recv(1)
+            raise failure
+        return exchange(self, action, session)
+
+    monkeypatch.setattr(Participant, "exchange", observe)
+    with pytest.raises(failure):
+        compare(processes=True)
+    assert all(child.returncode is not None for child in children)
+    assert not list(home.iterdir())
+
+
+def test_participant_role_and_saved_cursor(tmp_path: Path) -> None:
+    from simbox.examples.cancellation.processes import launch
+
+    path = tmp_path / "state.json"
+    atomic_write_json(path, {"account": "driver", "cursor": 7}, mode=0o600)
+    with launch(tmp_path, "driver") as driver:
+        assert driver.cursor == 7
+        with pytest.raises((ValueError, ConnectionError)):
+            driver.exchange("cancel", Session(1, "unused"))
+    assert read(path) == {"account": "driver", "cursor": 7}
+    with pytest.raises((ValueError, ConnectionError)), launch(tmp_path, "customer"):
+        pytest.fail("wrong account accepted")
