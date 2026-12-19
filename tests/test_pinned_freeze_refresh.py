@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -27,6 +28,17 @@ UUID = "00000000-1111-2222-3333-444444444444"
         "demoted_anchor",
         "exit",
         "unknown_exit",
+        "zombie",
+        "zombie_unknown",
+        "zombie_permission",
+        "zombie_threads",
+        "zombie_reuse",
+        "zombie_foreign",
+        "zombie_path",
+        "zombie_drift",
+        "zombie_unreadable",
+        "zombie_listed",
+        "callback_loss",
         "reuse",
         "foreign",
         "raw",
@@ -79,7 +91,13 @@ def test_inventory_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
     if case == "demoted_anchor":
         process(anchor, 555, UUID)
         hints.clear()
-    losing = case in {"exit", "unknown_exit"}
+    zombie = case.startswith("zombie")
+    losing = zombie or case in {"exit", "unknown_exit"}
+    if zombie:
+        liveness.return_value = {
+            "zombie_unknown": "unknown",
+            "zombie_permission": "permission_denied",
+        }.get(case, "live")
     if losing:
         process(helper, 556, UUID)
         members.write_text(f"{anchor}\n{helper}\n")
@@ -94,13 +112,31 @@ def test_inventory_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
     expected = ((anchor, 555),) if losing else ((anchor, 555), (helper, 556))
     probes = 0
 
+    def zombify() -> None:
+        directory = proc / str(helper)
+        threads = 2 if case == "zombie_threads" else 1
+        start = 777 if case == "zombie_reuse" else 556
+        (directory / "stat").write_text(f"{helper} (sim) Z " + "0 " * 16 + f"{threads} 0 {start}\n")
+        (directory / "cmdline").write_bytes(b"")
+        (directory / "environ").write_bytes(b"")
+        if case == "zombie_foreign":
+            (directory / "status").write_text(f"Uid: {os.geteuid() + 1}\n")
+        if case == "zombie_path":
+            (directory / "cgroup").write_text("0::/other.scope\n")
+        if case == "zombie_unreadable":
+            (directory / "cgroup").unlink()
+        if case != "zombie_listed":
+            members.write_text(f"{anchor}\n")
+
     def inventory(device: str, *, timeout: float) -> str:
         nonlocal probes
         probes += 1
         if probes == 2:
             if case == "inventory":
                 return UUID.replace("0", "9")
-            if losing:
+            if zombie:
+                zombify()
+            elif losing:
                 shutil.rmtree(proc / str(helper))
                 members.write_text(f"{anchor}\n")
             elif replacement:
@@ -154,6 +190,27 @@ def test_inventory_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
     monkeypatch.setattr(pool, "_discover_device_pids", discovery)
     if case == "stale_identity":
         monkeypatch.setattr(pool, "read_proc_uid_state_and_starttime", Mock(return_value=None))
+    if case == "zombie_drift":
+        read_path = freeze._read_proc_cgroup_v2_relpath
+
+        def change_after_path(
+            pid: int, *, proc_root: Path | None = None, raise_on_io_error: bool = False
+        ) -> str | None:
+            path = read_path(pid, proc_root=proc_root, raise_on_io_error=raise_on_io_error)
+            if pid == helper and liveness.called:
+                process(helper, 777, UUID)
+            return path
+
+        monkeypatch.setattr(freeze, "_read_proc_cgroup_v2_relpath", change_after_path)
+    if case == "callback_loss":
+
+        def callback(
+            pids: Sequence[tuple[int, int]], root: Path | None, *, reject_zombies: bool = False
+        ) -> frozenset[int]:
+            zombify()
+            return freeze.pinned_freeze_members(pids, root, reject_zombies=reject_zombies)
+
+        monkeypatch.setattr(pool, "pinned_freeze_members", callback)
     real_writer = pool.write_cgroup_freeze_value
     writer = Mock(wraps=real_writer)
     if case in {"uncertain", "save_failed"}:
@@ -182,7 +239,7 @@ def test_inventory_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
             expected_cgroup=None if case == "unpinned" else pin,
         )
 
-    if case in {"join", "scope_join", "exit"}:
+    if case in {"join", "scope_join", "exit", "zombie"}:
         assert run().pids == expected
         assert probes == 3 and ps.call_count == 2
         assert discovery.call_count == 3
@@ -213,7 +270,9 @@ def test_inventory_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: 
         assert discovery.call_count == (1 if case in {"unpinned", "inventory"} else 2)
         assert control.read_text() == "0"
         assert not client.list_frozen_devices(strict=True)
-        assert writer.call_count == int(case in {"late", "late_loss", "pin", "unpinned"})
+        assert writer.call_count == int(
+            case in {"late", "late_loss", "pin", "unpinned", "callback_loss"}
+        )
         return
     writer.assert_called_once()
     assert writer.call_args.kwargs["allowed_pids"] == frozenset(dict(expected))

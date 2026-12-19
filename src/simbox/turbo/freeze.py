@@ -1510,13 +1510,15 @@ def _probe_pid_liveness_independent(
 
 
 def pinned_freeze_members(
-    pids: Sequence[tuple[int, int]], proc_root: Path | None
+    pids: Sequence[tuple[int, int]], proc_root: Path | None, *, reject_zombies: bool = False
 ) -> frozenset[int]:
     uid = os.geteuid()
     for pid, start in pids:
         info = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
         if info is None or info[0] != uid or info[2] != start:
             raise _FreezeIdentityMismatchError("Dedicated cgroup process identity changed")
+        if reject_zombies and info[1] == "Z":
+            raise _FreezeIdentityMismatchError("Dedicated cgroup member became a zombie")
     return frozenset(dict(pids))
 
 
@@ -1528,13 +1530,29 @@ def pinned_thaw_members(
     cgroup_root: Path | None,
 ) -> frozenset[int]:
     """Only an unreaped zombie can be absent from the pinned leaf's process list."""
+    live = pinned_live_members(
+        record.pids, freeze_file, proc_root=proc_root, cgroup_root=cgroup_root
+    )
+    if not live:
+        raise IphoneBridgeError("Dedicated cgroup has no verified live members")
+    return live
+
+
+def pinned_live_members(
+    pids: Sequence[tuple[int, int]],
+    freeze_file: Path,
+    *,
+    proc_root: Path | None,
+    cgroup_root: Path | None,
+) -> frozenset[int]:
+    """Verify every generation and leaf, excluding only stable single-thread zombies."""
     try:
         root = (cgroup_root or _SYS_CGROUP_ROOT).resolve(strict=True)
         expected = "/" + freeze_file.parent.relative_to(root).as_posix()
     except (OSError, RuntimeError, ValueError) as exc:
         raise IphoneBridgeError("Dedicated cgroup path changed") from exc
     live: set[int] = set()
-    for pid, start in record.pids:
+    for pid, start in pids:
         before = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
         if before is None or before[0] != os.geteuid() or before[2] != start:
             raise IphoneBridgeError("Dedicated cgroup process identity changed")
@@ -1545,8 +1563,6 @@ def pinned_thaw_members(
             raise IphoneBridgeError("Dedicated cgroup process state changed")
         if before[1] != "Z":
             live.add(pid)
-    if not live:
-        raise IphoneBridgeError("Dedicated cgroup has no verified live members")
     return frozenset(live)
 
 

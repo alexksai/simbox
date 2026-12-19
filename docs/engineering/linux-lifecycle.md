@@ -41,8 +41,13 @@ A recovery flag or active thaw intent also requires the full recorded set.
 After the second inventory check, pinned freeze refreshes process membership
 once from procfs. At least one original PID with the same start time must
 match the UUID directly at both checks. A generation-checked PS binding
-counts. A scope-only helper cannot establish continuity. Confirmed exits and
-verified joins are allowed. Uncertain exits or complete replacement abort
+counts. A scope-only helper cannot establish continuity. Verified joins and exits
+confirmed by `ESRCH` are allowed. If the independent probe still reports a
+missing original PID as live, the refresh requires two strict observations
+of its original start time, real UID and single-thread zombie state around
+an exact unified path check against the pinned leaf. The zombie must be
+absent from `cgroup.procs`. The final new-freeze callback rejects any target
+that has become a zombie. Uncertain exits or complete replacement abort
 before the write, even with the same UUID and pin. The refresh cannot prevent
 later forks or migration, so keep other managers excluded through cleanup.
 

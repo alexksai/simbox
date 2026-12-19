@@ -70,6 +70,7 @@ from simbox.turbo.freeze import (
     pid_uuid_binding,
     pidfd_send_signal,
     pinned_freeze_members,
+    pinned_live_members,
     pinned_thaw_members,
     probe_pid_liveness_independent,
     read_bounded_json_file,
@@ -1740,14 +1741,15 @@ class TurboPoolMixin(TurboAutomationMixin):
         clean_expected_uuid: str | None,
         proc_root: Path | None,
         original_anchors: set[tuple[int, int]] | None = None,
-        refresh_from: tuple[Sequence[tuple[int, int]], Mapping[int, int]] | None = None,
+        refresh_from: tuple[Sequence[tuple[int, int]], Mapping[int, int], Path] | None = None,
+        cgroup_root: Path | None = None,
     ) -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
         def discover() -> tuple[list[tuple[int, int]], dict[int, int], frozenset[str]]:
             if refresh_from is not None:
                 # Never replay bare PS PIDs. Proc discovery checks each binding's generation.
                 ps_pids: list[int] = []
                 ps_uuids: frozenset[str] = frozenset()
-                original, hints = refresh_from
+                original, hints, _ = refresh_from
                 ps_uuid_bound_pids = {
                     pid: start for pid, start in original if hints.get(pid) == start
                 }
@@ -1800,7 +1802,7 @@ class TurboPoolMixin(TurboAutomationMixin):
             return pids, ps_uuid_bound_pids, ps_uuids
 
         if refresh_from is not None:
-            original, hints = refresh_from
+            original, hints, freeze_file = refresh_from
             previous = dict(original)
             pids, bindings, uuids = discover()
             current = dict(pids)
@@ -1810,9 +1812,17 @@ class TurboPoolMixin(TurboAutomationMixin):
                 info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
                 if info is None or info[0] != os.geteuid() or info[2] != start:
                     raise FreezeIdentityMismatchError("Dedicated cgroup process identity changed")
+            omitted = []
             for pid in previous.keys() - current.keys():
-                if probe_pid_liveness_independent(pid) != "exited":
+                status = probe_pid_liveness_independent(pid)
+                if status == "live":
+                    omitted.append((pid, previous[pid]))
+                elif status != "exited":
                     raise FreezeIdentityMismatchError("Dedicated cgroup member exit unconfirmed")
+            if omitted and pinned_live_members(
+                omitted, freeze_file, proc_root=proc_root, cgroup_root=cgroup_root
+            ):
+                raise FreezeIdentityMismatchError("Dedicated cgroup member exit unconfirmed")
             return pids, {pid: start for pid, start in pids if bindings.get(pid) == start}, uuids
 
         # A short-lived helper can disappear between enumeration and UUID checks.
@@ -1957,7 +1967,8 @@ class TurboPoolMixin(TurboAutomationMixin):
                     clean_expected_uuid=clean_expected_uuid,
                     proc_root=proc_root,
                     original_anchors=anchors,
-                    refresh_from=(pids, ps_uuid_bound_pids),
+                    refresh_from=(pids, ps_uuid_bound_pids, expected_cgroup[0]),
+                    cgroup_root=cgroup_root,
                 )
                 cg_file = _select_freezer(
                     pids,
@@ -2004,7 +2015,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                             cg_kwargs["expected_identity"] = expected_cgroup[1:]
                             cg_kwargs["exact_members"] = True
                             cg_kwargs["recheck_members"] = lambda: pinned_freeze_members(
-                                pids, proc_root
+                                pids, proc_root, reject_zombies=True
                             )
                         if _write_cgroup_freeze_value is write_cgroup_freeze_value:
                             cg_kwargs["out_identity"] = cg_identity_box
