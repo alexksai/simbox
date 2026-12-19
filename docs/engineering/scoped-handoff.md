@@ -104,12 +104,17 @@ handoff events --after 3 < "$roles/view"
 ```
 
 To cancel a queued fork instead, run `handoff cancel < "$roles/control"`
-before the first poll. Discovery needs no endpoint or credential. Actions
+before the first poll. Discovery needs no endpoint or credential. It describes
+the synthetic counter and the required roles. It does not check whether
+a broker or worker is running. A successful fork request can still be queued.
+Wait for the worker to report completion before using the copy. Actions
 return JSON with `ok` and `result` on success (exit 0), or `ok=false`,
 `type`, `error` and a safe `code` on refusal or transport failure (exit 1).
 The client allows five seconds for stdin and five seconds for socket I/O.
 Frames are limited to 16 KiB. After a timeout, read events for this same
-operation before retrying. Closing the socket preserves broker state.
+operation before retrying. The client rejects malformed snapshots and
+nonconsecutive events with `invalid_response`. Closing the socket preserves
+broker state.
 
 ## Worker and recovery
 

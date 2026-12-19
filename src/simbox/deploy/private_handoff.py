@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from simbox.core.handoff import HANDOFF_ROLES
 from simbox.core.validate import strict_json_loads
+from simbox.deploy.handoff import EVENT_WINDOW, TERMINAL
 from simbox.errors import FabricError
 from simbox.fabric.handoff import validate_request
 from simbox.fabric.mesh_protocol import MeshOperationError
@@ -70,6 +71,8 @@ def _check(path: Path, *, directory: bool = False) -> os.stat_result:
 
 
 def _peer(conn: socket.socket) -> None:
+    if not hasattr(socket, "SO_PEERCRED"):
+        raise FabricError("Linux peer credentials unavailable")
     _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     if uid != os.geteuid():
         raise FabricError("Unsafe handoff peer")
@@ -195,11 +198,55 @@ def serve_private_handoff(
     return server
 
 
+def _valid_snapshot(result: object, op_id: str, after: int) -> bool:
+    """Only forward the fields and contiguous event window issued by the broker."""
+    if not isinstance(result, dict) or result.keys() != {
+        "request",
+        "cursor",
+        "events",
+        "state",
+        "cleanup",
+        "gap",
+        "revoked",
+    }:
+        return False
+    cursor, events = result["cursor"], result["events"]
+    active = ("queued", "dispatched", *TERMINAL)
+    if (
+        type(cursor) is not int
+        or not after <= cursor <= 6
+        or type(result["revoked"]) is not bool
+        or type(result["gap"]) is not bool
+        or result["state"] not in ("approved", *active)
+        or result["cleanup"] not in ("idle", *active)
+        or not isinstance(events, list)
+        or validate_request(result["request"])["op_id"] != op_id
+    ):
+        return False
+    # A compacted page contains the snapshot only.
+    if result["gap"]:
+        return not events and cursor - after > EVENT_WINDOW
+    if len(events) != cursor - after or len(events) > EVENT_WINDOW:
+        return False
+    return all(
+        isinstance(event, dict)
+        and event.keys() == {"request", "cursor", "phase", "state"}
+        and event["request"] == result["request"]
+        and type(event["cursor"]) is int
+        and event["cursor"] == index
+        and event["phase"] in ("fork", "cleanup")
+        and event["state"] in active
+        for index, event in enumerate(events, start=after + 1)
+    )
+
+
 def exchange(
     endpoint: Path, action: str, op_id: str, credential: str, after: int = 0
 ) -> dict[str, Any]:
     if action not in HANDOFF_ROLES or not re.fullmatch(r"op-[0-9a-f]{32}", op_id):
         return failure("invalid_request")
+    if type(after) is not int or after < 0 or (action != "events" and after != 0):
+        return failure("invalid_cursor")
     if not re.fullmatch(r"[0-9a-f]{64}", credential):
         return failure("permission_denied")
     payload: dict[str, Any] = dict(action=action, op_id=op_id, credential=credential)
@@ -224,20 +271,12 @@ def exchange(
         result = reply["result"]
         if (
             reply.get("ok") is True
-            and isinstance(result, dict)
-            and result.keys()
-            == {"request", "cursor", "events", "state", "cleanup", "gap", "revoked"}
-            and isinstance(result["events"], list)
-            and all(
-                isinstance(event, dict)
-                and event.keys() == {"request", "cursor", "phase", "state"}
-                and event["request"] == result["request"]
-                for event in result["events"]
-            )
-            and validate_request(result["request"])["op_id"] == op_id
+            and _valid_snapshot(result, op_id, after)
             and credential not in json.dumps(result)
         ):
             return {"ok": True, "result": result}
+    except MeshOperationError:
+        return failure("invalid_response")
     except (OSError, FabricError):
         return failure("unavailable")
     except (KeyError, TypeError, ValueError, RecursionError):

@@ -1110,7 +1110,11 @@ class TestScopedHandoff:
     def test_private_cli_worker_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "s"
-            assert self.cli(path, "discover")["roles"] == {
+            schema = self.cli(path, "discover")
+            assert schema["fixture"] == "synthetic-counter-v1"
+            assert schema["device_restore"] is False
+            assert schema["requires_operator_approval"] is True
+            assert schema["roles"] == {
                 "fork": "fork",
                 "dry-run": "fork",
                 "events": "view",
@@ -1162,6 +1166,25 @@ class TestScopedHandoff:
                 assert self.cli(path, "cancel", self.a.control)["state"] == "cancelled"
                 self.broker.handoff(self.req, self.a.control, "revoke")
                 self.cli(path, "events", self.a.view, error="grant_revoked")
+
+    def test_private_cli_rejects_malformed_snapshots(self) -> None:
+        self.submit()
+        snapshot = self.status()
+        event = snapshot["events"][0]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "s"
+            with serve_private_handoff(path, self.broker, self.req):
+                for bad in (
+                    {"state": {"debug": self.a.worker}},
+                    {"events": [dict(event, state=self.a.worker)]},
+                    {"events": [dict(event, cursor=0)]},
+                    {"events": []},
+                    {"cursor": True},
+                    {"cleanup": "approved"},
+                    {"gap": "false"},
+                ):
+                    with patch.object(self.broker, "handoff", return_value={**snapshot, **bad}):
+                        self.cli(path, "events", self.a.view, error="invalid_response")
 
     def test_private_cli_refuses_untrusted_listener(self) -> None:
         with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:

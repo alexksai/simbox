@@ -415,6 +415,10 @@ def _handle_mesh_subcommand(args: argparse.Namespace) -> int:
                     "roles": {k.replace("_", "-"): v for k, v in HANDOFF_ROLES.items()},
                     "required": ["--socket", "--op-id"],
                     "credential": "stdin",
+                    "transport": "linux-private-unix-socket",
+                    "fixture": "synthetic-counter-v1",
+                    "requires_operator_approval": True,
+                    "device_restore": False,
                     "optional": {"events": {"--after": 0}},
                 }
             )

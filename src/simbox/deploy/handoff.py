@@ -21,6 +21,7 @@ from simbox.fabric.handoff import (
 from simbox.fabric.mesh_protocol import generate_op_id
 
 TERMINAL = ("completed", "failed", "uncertain", "cancelled")
+EVENT_WINDOW = 3
 
 
 class Handoff:
@@ -131,7 +132,9 @@ class Handoff:
         if phase == "fork" and state in TERMINAL:
             d["seed"] = ""
         d["cursor"] += 1
-        d["events"] = (d["events"] + [dict(cursor=d["cursor"], phase=phase, state=state)])[-3:]
+        d["events"] = (d["events"] + [dict(cursor=d["cursor"], phase=phase, state=state)])[
+            -EVENT_WINDOW:
+        ]
         self.save()
 
     def fence(self, active: bool) -> None:
