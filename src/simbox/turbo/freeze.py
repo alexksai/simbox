@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from simbox.core.validate import has_control_chars, strict_json_loads
+from simbox.core.validate import has_control_chars, has_surrogates, strict_json_loads
 from simbox.errors import HostCheckError, IphoneBridgeError, SimboxError
 from simbox.native import validate_non_neg_int, validate_path
 
@@ -1516,19 +1516,17 @@ def pinned_thaw_members(
     cgroup_root: Path | None,
 ) -> frozenset[int]:
     """Only an unreaped zombie can be absent from the pinned leaf's process list."""
-    root = cgroup_root or _SYS_CGROUP_ROOT
-    if not freeze_file.parent.is_relative_to(root):
-        raise IphoneBridgeError("Dedicated cgroup path changed")
-    expected = "0::/" + freeze_file.parent.relative_to(root).as_posix()
+    try:
+        root = (cgroup_root or _SYS_CGROUP_ROOT).resolve(strict=True)
+        expected = "/" + freeze_file.parent.relative_to(root).as_posix()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise IphoneBridgeError("Dedicated cgroup path changed") from exc
     live: set[int] = set()
     for pid, start in record.pids:
         before = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
         if before is None or before[0] != os.geteuid() or before[2] != start:
             raise IphoneBridgeError("Dedicated cgroup process identity changed")
-        path = _read_bounded_sysfs_text(
-            (proc_root or _PROC_ROOT) / str(pid) / "cgroup", max_bytes=4096, exact=True
-        )
-        if path is None or path.removesuffix("\n") != expected:
+        if _read_proc_cgroup_v2_relpath(pid, proc_root=proc_root) != expected:
             raise IphoneBridgeError("Dedicated cgroup process path changed")
         after = _read_proc_uid_state_and_starttime(pid, proc_root=proc_root, strict=True)
         if after != before or before[1] not in "RSDTtIZ":
@@ -1553,15 +1551,36 @@ def _read_proc_cgroup_v2_relpath(
         root / str(pid) / "cgroup",
         max_bytes=4096,
         raise_on_io_error=raise_on_io_error,
+        exact=True,
     )
-    if not txt:
+    if not txt or has_surrogates(txt):
         return None
-    for line in txt.splitlines():
-        if line.startswith("0::"):
-            rel = line[3:].strip()
-            if rel.startswith("/") and ".." not in rel and not _has_control_chars(rel):
-                return rel
-    return None
+
+    # Hybrid hosts list v1 hierarchies alongside the single unified hierarchy.
+    # Validate every row before trusting the unified path, preserving its bytes.
+    unified = None
+    seen: set[str] = set()
+    v1_controllers: set[str] = set()
+    for line in txt.removesuffix("\n").split("\n"):
+        fields = line.split(":", 2)
+        if len(fields) != 3 or _has_control_chars(line):
+            return None
+        hierarchy, controllers, path = fields
+        if hierarchy in seen or not path.startswith("/") or ".." in path:
+            return None
+        if path != "/" and any(part in {"", "."} for part in path[1:].split("/")):
+            return None
+        seen.add(hierarchy)
+        if hierarchy == "0" and not controllers:
+            unified = path
+            continue
+        if not re.fullmatch(r"[1-9][0-9]*", hierarchy):
+            return None
+        for name in controllers.split(","):
+            if name in v1_controllers or not re.fullmatch(r"(?:name=)?[a-zA-Z0-9_.-]+", name):
+                return None
+            v1_controllers.add(name)
+    return unified
 
 
 def _build_device_marker_re(device_name: str) -> re.Pattern[str]:
