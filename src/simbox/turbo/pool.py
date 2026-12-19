@@ -1138,6 +1138,63 @@ def _stop_verified_pids(
                 raise close_exc
 
 
+def _require_dedicated_cgroup(
+    expected_cgroup: tuple[Path, int, int] | None,
+    clean_expected_uuid: str | None,
+    *,
+    required: bool,
+    exclusive: bool,
+) -> bool:
+    if expected_cgroup is not None and clean_expected_uuid is None:
+        raise HostCheckError("Pinned cgroup freeze requires an expected UUID")
+    required = required or expected_cgroup is not None
+    if required and not exclusive:
+        raise HostCheckError("Required cgroup freeze needs an exclusive cgroup guarantee")
+    return required
+
+
+def _select_freezer(
+    pids: Sequence[tuple[int, int]],
+    clean_dev: str,
+    proc_root: Path | None,
+    cgroup_root: Path | None,
+    *,
+    allow_cgroup_freeze: bool,
+    require_cgroup: bool,
+    expected_cgroup: tuple[Path, int, int] | None,
+) -> Path | None:
+    cg_file = (
+        _find_dedicated_cgroup_freeze_file(
+            pids,
+            clean_dev,
+            proc_root=proc_root,
+            cgroup_root=cgroup_root,
+            required=require_cgroup,
+        )
+        if allow_cgroup_freeze
+        else None
+    )
+    if expected_cgroup is not None and cg_file != expected_cgroup[0]:
+        raise IphoneBridgeError("Dedicated cgroup path changed")
+    if require_cgroup and cg_file is None:
+        raise IphoneBridgeError("Required dedicated cgroup unavailable")
+    return cg_file
+
+
+def _strict_members(
+    expected_cgroup: tuple[Path, int, int] | None,
+    record: FrozenDeviceRecord,
+    proc_root: Path | None,
+) -> dict[str, Any]:
+    if expected_cgroup is None:
+        return {}
+    for pid, start in record.pids:
+        info = read_proc_uid_state_and_starttime(pid, proc_root=proc_root)
+        if info is None or info[0] != os.geteuid() or info[2] != start:
+            raise IphoneBridgeError("Dedicated cgroup process identity changed")
+    return {"allowed_pids": frozenset(dict(record.pids)), "exact_members": True}
+
+
 class TurboPoolMixin(TurboAutomationMixin):
     """Warm simulator pool, zero-CPU freeze/thaw, and saved snapshot methods."""
 
@@ -1711,11 +1768,18 @@ class TurboPoolMixin(TurboAutomationMixin):
         proc_root: Path | None = None,
         cgroup_root: Path | None = None,
         exclusive_cgroup: bool | None = None,
+        require_cgroup: bool = False,
+        expected_cgroup: tuple[Path, int, int] | None = None,
         pin_inventory_uuid: bool = False,
         expected_uuid: str | None = None,
         timeout: float = 30.0,
     ) -> FrozenDeviceRecord:
-        """Pause a running Linux-native device and record its process identities."""
+        """Pause a running Linux-native device and record its process identities.
+
+        require_cgroup forbids signal fallback and requires manager exclusivity.
+        expected_cgroup pins the validated control path and directory device/inode.
+        Keep manager exclusivity through thaw and any recovery.
+        """
         clean_dev = _validate_device_name(device)
         clean_timeout = _validate_timeout(timeout)
         clean_expected_uuid: str | None = None
@@ -1732,6 +1796,12 @@ class TurboPoolMixin(TurboAutomationMixin):
             else os.environ.get("SIMBOX_CGROUP_FREEZE_EXCLUSIVE", "").strip() == "1"
         )
 
+        require_cgroup = _require_dedicated_cgroup(
+            expected_cgroup,
+            clean_expected_uuid,
+            required=require_cgroup,
+            exclusive=allow_cgroup_freeze,
+        )
         freeze_dir = self._paths.native_freeze_dir
         with _dir_advisory_lock(freeze_dir, ".freeze.lock"):
             existing_doc: dict[str, Any] = {}
@@ -1786,12 +1856,14 @@ class TurboPoolMixin(TurboAutomationMixin):
 
             # Only use cgroup.freeze when the cgroup manager explicitly guarantees
             # exclusive device ownership across the write; otherwise use race-free pidfd handles.
-            cg_file = (
-                _find_dedicated_cgroup_freeze_file(
-                    pids, clean_dev, proc_root=proc_root, cgroup_root=cgroup_root
-                )
-                if allow_cgroup_freeze
-                else None
+            cg_file = _select_freezer(
+                pids,
+                clean_dev,
+                proc_root,
+                cgroup_root,
+                allow_cgroup_freeze=allow_cgroup_freeze,
+                require_cgroup=require_cgroup,
+                expected_cgroup=expected_cgroup,
             )
             if clean_expected_uuid is not None:
                 recheck_uuid = self._probe_device_uuid(clean_dev, timeout=clean_timeout)
@@ -1832,6 +1904,9 @@ class TurboPoolMixin(TurboAutomationMixin):
                             "allowed_pids": allowed_pid_set,
                             "wait_frozen_timeout": min(clean_timeout, 5.0),
                         }
+                        if expected_cgroup is not None:
+                            cg_kwargs["expected_identity"] = expected_cgroup[1:]
+                            cg_kwargs["exact_members"] = True
                         if _write_cgroup_freeze_value is write_cgroup_freeze_value:
                             cg_kwargs["out_identity"] = cg_identity_box
                         cg_dev, cg_ino = _write_cgroup_freeze_value(cg_file, "1", **cg_kwargs)
@@ -1842,9 +1917,11 @@ class TurboPoolMixin(TurboAutomationMixin):
                         record = FrozenDeviceRecord(
                             device=clean_dev,
                             method="cgroup_v2",
+                            device_uuid=clean_expected_uuid if expected_cgroup else None,
                             frozen_at=now_iso,
                             cgroup_freeze_file=str(cg_file),
                             pids=tuple(pids),
+                            thaw_recovery_needed=expected_cgroup is not None,
                             cgroup_dev=exc.cgroup_dev,
                             cgroup_ino=exc.cgroup_ino,
                         )
@@ -1853,19 +1930,31 @@ class TurboPoolMixin(TurboAutomationMixin):
                         except OSError as save_exc:
                             uncertain_handled = True
                             cg_identity_box.clear()
+                            recovery = (
+                                "quarantine the host and inspect the pinned scope"
+                                if expected_cgroup
+                                else f"unfreeze manually with: echo 0 > {cg_file}"
+                            )
                             raise IphoneBridgeError(
                                 f"Cgroup freeze for {clean_dev!r} could not be confirmed or "
                                 f"reverted and saving recovery state {state_file} failed "
-                                f"({save_exc}); unfreeze manually with: echo 0 > {cg_file}"
+                                f"({save_exc}); {recovery}"
                             ) from exc
                         uncertain_handled = True
                         cg_identity_box.clear()
                         if exc.cause is not None and not isinstance(exc.cause, Exception):
                             raise exc.cause from exc
-                        raise IphoneBridgeError(exc.message) from exc
+                        message = (
+                            "Uncertain freeze recorded. Recover only with the pinned cgroup "
+                            "and verified membership."
+                            if expected_cgroup
+                            else exc.message
+                        )
+                        raise IphoneBridgeError(message) from exc
                     record = FrozenDeviceRecord(
                         device=clean_dev,
                         method="cgroup_v2",
+                        device_uuid=clean_expected_uuid if expected_cgroup else None,
                         frozen_at=now_iso,
                         cgroup_freeze_file=str(cg_file),
                         pids=tuple(pids),
@@ -1927,6 +2016,10 @@ class TurboPoolMixin(TurboAutomationMixin):
                     )
                     if not late:
                         break
+                    if require_cgroup:
+                        raise FreezeIdentityMismatchError(
+                            "Unexpected late processes during required cgroup freeze"
+                        )
                     if attempt == _SIGSTOP_RETRIES:
                         raise FreezeIdentityMismatchError(
                             f"Refusing pinned freeze for {clean_dev!r}: unstopped "
@@ -1968,6 +2061,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                                 frozen_at=now_iso,
                                 cgroup_freeze_file=str(cg_file),
                                 pids=tuple(pids),
+                                device_uuid=clean_expected_uuid if expected_cgroup else None,
                                 cgroup_dev=eff_cg_dev,
                                 cgroup_ino=eff_cg_ino,
                             )
@@ -2700,10 +2794,15 @@ class TurboPoolMixin(TurboAutomationMixin):
         proc_root: Path | None = None,
         cgroup_root: Path | None = None,
         expected_uuid: str | None = None,
+        expected_cgroup: tuple[Path, int, int] | None = None,
         expected_record: FrozenDeviceRecord | None = None,
         reject_duplicate_for_uuid: str | None = None,
     ) -> dict[str, Any]:
-        """Resume recorded processes without waiting for simulator readiness."""
+        """Resume recorded processes without waiting for simulator readiness.
+
+        With expected_cgroup the caller guarantees continuous manager exclusivity
+        and supplies the preflight identity, UUID and exact recovery record.
+        """
         call_left_running: bool | None = False
         try:
             clean_dev = _validate_device_name(device)
@@ -2823,6 +2922,17 @@ class TurboPoolMixin(TurboAutomationMixin):
                         f"Native device {clean_dev!r} is not recorded as frozen",
                         hint="Run 'simbox turbo frozen' to list currently frozen devices.",
                     )
+                if expected_cgroup is not None and (
+                    clean_expected_uuid is None
+                    or expected_record is None
+                    or record.method != "cgroup_v2"
+                    or not record.pids
+                    or len(dict(record.pids)) != len(record.pids)
+                    or (record.cgroup_freeze_file, record.cgroup_dev, record.cgroup_ino)
+                    != (str(expected_cgroup[0]), *expected_cgroup[1:])
+                ):
+                    raise IphoneBridgeError("Unverified dedicated cgroup recovery record")
+
                 record_sha256 = hash_freeze_record_bytes(raw_state_bytes)
                 record_fp = freeze_record_fingerprint(record)
                 prior_intent_active = _index_thaw_intents(freeze_dir).guards(
@@ -2863,11 +2973,14 @@ class TurboPoolMixin(TurboAutomationMixin):
                             device_name=clean_dev,
                             cgroup_root=cgroup_root,
                             expected_identity=expected_id,
+                            **_strict_members(expected_cgroup, record, proc_root),
                         )
                         cgroup_unfrozen = True
                         call_left_running = True
                         self.last_thaw_left_running = True
                     except _CgroupGoneError:
+                        if expected_cgroup is not None:
+                            raise
                         # Confirmed gone (reboot or removed empty cgroup): retire record.
                         cgroup_unfrozen = False
                         call_left_running = False
@@ -2993,6 +3106,7 @@ class TurboPoolMixin(TurboAutomationMixin):
                                 device_name=clean_dev,
                                 cgroup_root=cgroup_root,
                                 expected_identity=expected_id,
+                                **_strict_members(expected_cgroup, record, proc_root),
                                 wait_frozen_timeout=5.0,
                             )
                             refrozen = True

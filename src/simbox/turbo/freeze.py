@@ -2180,6 +2180,14 @@ class _CgroupFreezeUncertainError(IphoneBridgeError):
         self.cause = cause
 
 
+class _CgroupRefusal(IphoneBridgeError):
+    """Keep a fixed, safe diagnostic separate from host-specific details."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 def _open_dedicated_cgroup_handles(
     freeze_file: Path,
     device_name: str,
@@ -2187,6 +2195,7 @@ def _open_dedicated_cgroup_handles(
     cgroup_root: Path | None = None,
     open_mode: int = os.O_WRONLY,
     allowed_pids: frozenset[int] | None = None,
+    exact_members: bool = False,
     expected_identity: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """Validate and open ``(freeze_fd, cg_dir_fd, st_dev, st_ino)`` via zero-symlink traversal."""
@@ -2217,8 +2226,9 @@ def _open_dedicated_cgroup_handles(
         raise IphoneBridgeError(f"Refusing top-level cgroup.freeze path: {freeze_file}")
     leaf_dir_name = rel_parts[-2]
     if not _cgroup_leaf_matches_device(leaf_dir_name, device_name):
-        raise IphoneBridgeError(
-            f"Refusing shared/non-device cgroup leaf {leaf_dir_name!r} for device {device_name!r}"
+        raise _CgroupRefusal(
+            "leaf does not match device name",
+            f"Refusing shared/non-device cgroup leaf {leaf_dir_name!r} for device {device_name!r}",
         )
 
     dir_flags = (
@@ -2255,9 +2265,10 @@ def _open_dedicated_cgroup_handles(
             for child_name in os.listdir(cur_fd):
                 child_st = os.lstat(child_name, dir_fd=cur_fd)
                 if stat.S_ISDIR(child_st.st_mode):
-                    raise IphoneBridgeError(
+                    raise _CgroupRefusal(
+                        "child cgroup present",
                         f"Refusing to freeze cgroup {leaf_dir_name!r}: "
-                        f"contains child sub-cgroup {child_name!r}"
+                        f"contains child sub-cgroup {child_name!r}",
                     )
 
             procs_flags = (
@@ -2293,19 +2304,22 @@ def _open_dedicated_cgroup_handles(
                     with contextlib.suppress(OSError):
                         os.close(procs_fd)
             forbidden = {1, os.getpid(), os.getppid()}
-            seen_allowed = False
+            seen_members: set[int] = set()
             for line in raw_procs.splitlines():
                 tok = line.strip()
                 if not tok:
                     continue
                 cg_pid = _parse_bounded_ascii_int(tok, min_val=1, max_val=_MAX_LINUX_PID)
                 if cg_pid is None or cg_pid in forbidden or cg_pid not in allowed_pids:
-                    raise IphoneBridgeError(
+                    raise _CgroupRefusal(
+                        "unverified cgroup member",
                         f"Refusing to freeze cgroup {leaf_dir_name!r}: "
-                        f"contains non-device PID {tok!r}"
+                        f"contains non-device PID {tok!r}",
                     )
-                seen_allowed = True
-            if not seen_allowed:
+                seen_members.add(cg_pid)
+            if exact_members and seen_members != allowed_pids:
+                raise IphoneBridgeError("Dedicated cgroup membership changed")
+            if not seen_members:
                 raise IphoneBridgeError(
                     f"Refusing to freeze cgroup {leaf_dir_name!r}: cgroup.procs is empty"
                 )
@@ -2410,40 +2424,69 @@ def _find_dedicated_cgroup_freeze_file(
     *,
     proc_root: Path | None = None,
     cgroup_root: Path | None = None,
+    required: bool = False,
 ) -> Path | None:
-    """Return a validated, writable device-dedicated cgroup v2 `cgroup.freeze` file, or None."""
-    if not pids:
+    pin = find_dedicated_cgroup(
+        pids, device_name, proc_root=proc_root, cgroup_root=cgroup_root, required=required
+    )
+    return pin[0] if pin else None
+
+
+def find_dedicated_cgroup(
+    pids: Sequence[tuple[int, int]],
+    device_name: str,
+    *,
+    proc_root: Path | None = None,
+    cgroup_root: Path | None = None,
+    required: bool = False,
+) -> tuple[Path, int, int] | None:
+    """Return the validated writable control path and its opened directory identity.
+
+    When required, raise a redacted error on refusal.
+    """
+
+    def refuse(reason: str) -> tuple[Path, int, int] | None:
+        if required:
+            raise IphoneBridgeError(f"Dedicated cgroup required: {reason}") from None
         return None
+
+    if not pids:
+        return refuse("no selected processes")
     p_root = proc_root if proc_root is not None else _PROC_ROOT
     cg_root = cgroup_root if cgroup_root is not None else _SYS_CGROUP_ROOT
     rel_paths: set[str] = set()
     for pid, _ in pids:
         rel = _read_proc_cgroup_v2_relpath(pid, proc_root=p_root)
         if rel is None:
-            return None
+            return refuse("unreadable process cgroup")
         rel_paths.add(rel)
     if len(rel_paths) != 1:
-        return None
+        return refuse("multiple process cgroups")
     rel = next(iter(rel_paths))
     try:
         resolved_root = cg_root.resolve(strict=True)
     except (OSError, RuntimeError):
-        return None
+        return refuse("unavailable cgroup root")
     candidate = resolved_root / rel.lstrip("/") / "cgroup.freeze"
     allowed = frozenset(p for p, _ in pids)
-    fd = -1
+    fd = directory = -1
     try:
-        fd = _open_dedicated_cgroup_freeze_fd(
+        fd, directory, dev, ino = _open_dedicated_cgroup_handles(
             candidate,
             device_name,
             cgroup_root=resolved_root,
             open_mode=os.O_WRONLY,
             allowed_pids=allowed,
         )
-        return candidate
+        return candidate, dev, ino
+    except _CgroupRefusal as exc:
+        return refuse(exc.reason)
     except IphoneBridgeError:
-        return None
+        return refuse("membership or writable control validation failed")
     finally:
+        if directory >= 0:
+            with contextlib.suppress(OSError):
+                os.close(directory)
         if fd >= 0:
             with contextlib.suppress(OSError):
                 os.close(fd)
@@ -2864,6 +2907,7 @@ def _write_cgroup_freeze_value(
     cgroup_root: Path | None = None,
     allowed_pids: frozenset[int] | None = None,
     wait_frozen_timeout: float | None = None,
+    exact_members: bool = False,
     expected_identity: tuple[int, int] | None = None,
     out_identity: list[tuple[int, int]] | None = None,
 ) -> tuple[int, int]:
@@ -2915,6 +2959,7 @@ def _write_cgroup_freeze_value(
                 cgroup_root=cgroup_root,
                 open_mode=os.O_WRONLY,
                 allowed_pids=allowed_pids,
+                exact_members=exact_members,
                 expected_identity=expected_identity,
             )
             fd_slots[0] = cg_dir_fd
