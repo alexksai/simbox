@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
         sys.stdout.write(
             json.dumps(
                 {
+                    "ok": False,
                     "error": str(exc),
                     "type": type(exc).__name__,
                     "status": "incomplete",
