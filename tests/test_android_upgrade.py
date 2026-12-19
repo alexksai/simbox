@@ -66,7 +66,8 @@ def assert_signer_calls(signer: Mock) -> Path:
     return staging
 
 
-def test_retained_comparison(tmp_path: Path, signer: Mock) -> None:
+@pytest.mark.parametrize("inject_mismatch", [False, True])
+def test_retained_comparison(tmp_path: Path, signer: Mock, inject_mismatch: bool) -> None:
     driver = Mock(spec=AndroidDriver)
     installed: dict[str, str] = {}
     baseline = digest(tmp_path / "old")
@@ -79,7 +80,7 @@ def test_retained_comparison(tmp_path: Path, signer: Mock) -> None:
         (tmp_path / name).write_bytes(b"replaced")
         return UpgradeState(
             installed.get(name, baseline),
-            "b" * 64 if name == "broken" and name in installed else HISTORY,
+            "b" * 64 if inject_mismatch and name == "broken" and name in installed else HISTORY,
         )
 
     def install(name: str, path: Path) -> Mock:
@@ -90,7 +91,7 @@ def test_retained_comparison(tmp_path: Path, signer: Mock) -> None:
 
     driver.install_app.side_effect = install
     driver.launch_app.return_value.ok = True
-    assert run(tmp_path, driver, Mock(side_effect=observe)) == [True, False, True]
+    assert run(tmp_path, driver, Mock(side_effect=observe)) == [True, not inject_mismatch, True]
     assert [call.args for call in driver.launch_app.call_args_list] == [
         (v, PACKAGE) for v in originals
     ]

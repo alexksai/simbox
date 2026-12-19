@@ -3,7 +3,7 @@ package org.simbox.offlineexpenses;
 import android.app.Activity;
 import android.os.Bundle;
 import android.graphics.Color;
-import android.view.View;
+import android.content.SharedPreferences;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -11,8 +11,6 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,23 +21,24 @@ public final class Expenses extends Activity {
     private static final String ROWS = "rows";
     private static final String LAST_VARIANT = "last_variant";
     private static final String INITIALIZED = "initialized";
-    private final List<String> rows = new ArrayList<>();
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private static final String DROP = "drop_on_reconnect";
+    // Serialize Activity recreation with outstanding sends. SharedPreferences
+    // updates its memory cache even on commit failure, so keep the last good
+    // snapshot until process exit. A fresh process reads the durable copy.
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static ExpenseState committed;
+    private Button retry;
     private TextView listing;
     private TextView status;
     private String variant;
+    private SharedPreferences prefs;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         variant = readVariant();
-        loadRows();
-        seedRows();
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         render();
-    }
-
-    @Override protected void onDestroy() {
-        io.shutdownNow();
-        super.onDestroy();
+        submit(false);
     }
 
     private String readVariant() {
@@ -53,29 +52,11 @@ public final class Expenses extends Activity {
         return "fixed";
     }
 
-    private void loadRows() {
-        String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ROWS, "");
-        if (!saved.isEmpty()) {
-            for (String row : saved.split("\\n")) if (!row.isEmpty()) rows.add(row);
-        }
-    }
-
-    private void seedRows() {
-        String previous = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LAST_VARIANT, "");
-        if (rows.isEmpty() && !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(INITIALIZED, false)) {
-            rows.add("e-coffee|coffee|4.50|EUR");
-            rows.add("e-lunch|lunch|12.00|EUR");
-        }
-        if ("broken".equals(variant) && "old".equals(previous)) {
-            rows.remove("e-lunch|lunch|12.00|EUR");
-        }
-        StringBuilder value = new StringBuilder();
-        for (String row : rows) {
-            if (value.length() > 0) value.append('\n');
-            value.append(row);
-        }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ROWS, value.toString())
-                .putString(LAST_VARIANT, variant).putBoolean(INITIALIZED, true).commit();
+    private boolean save(ExpenseState next) {
+        // Force an actual disk retry even if the failed edit is still cached.
+        return prefs.edit().putString(ROWS, next.rows).putString(LAST_VARIANT, next.variant)
+                .putBoolean(INITIALIZED, true).putBoolean(DROP, next.dropOnReconnect)
+                .putString("write_id", UUID.randomUUID().toString()).commit();
     }
 
     private void render() {
@@ -89,40 +70,33 @@ public final class Expenses extends Activity {
         listing = new TextView(this);
         listing.setTextSize(18);
         listing.setPadding(0, 24, 0, 24);
-        Button retry = new Button(this);
+        retry = new Button(this);
         retry.setText("Reconnect and sync");
-        retry.setOnClickListener(v -> sync());
+        retry.setOnClickListener(v -> submit(true));
         status = new TextView(this);
-        status.setText("Pending locally");
         root.addView(title); root.addView(listing); root.addView(retry); root.addView(status);
         setContentView(root);
-        updateListing();
     }
 
-    private void updateListing() {
-        StringBuilder text = new StringBuilder();
-        for (String row : rows) {
-            String[] parts = row.split("\\|", -1);
-            if (parts.length == 4) text.append(parts[1]).append("  ").append(parts[2]).append(' ').append(parts[3]).append('\n');
-        }
-        listing.setText(text.toString());
-    }
-
-    private void sync() {
-        status.setText("Syncing…");
-        io.execute(() -> {
-            int sent = 0;
-            for (String row : new ArrayList<>(rows)) {
-                String[] parts = row.split("\\|", -1);
-                if (parts.length != 4 || !ExpenseClient.post(8765, parts)) break;
-                sent++;
+    private void submit(boolean reconnect) {
+        retry.setEnabled(false);
+        status.setText(reconnect ? "Syncing…" : "Loading…");
+        IO.execute(() -> {
+            if (committed == null) {
+                committed = new ExpenseState(prefs.getString(LAST_VARIANT, ""),
+                        prefs.getString(ROWS, ""), prefs.getBoolean(INITIALIZED, false),
+                        prefs.getBoolean(DROP, false));
             }
-            final int count = sent;
-            final int total = rows.size();
+            ExpenseState.Result launch = committed.launch(variant, this::save);
+            ExpenseState.Result result = reconnect && launch.saved
+                    ? launch.state.reconnect(this::save, payload -> ExpenseClient.post(8765, payload))
+                    : launch;
+            committed = result.state;
             runOnUiThread(() -> {
-                if (count == 0) status.setText("Sync failed, still pending");
-                else if (count < total) status.setText("Partial sync: " + count + " of " + total + " sent, remaining pending");
-                else status.setText("Synced " + count + " expense(s), history retained");
+                if (isDestroyed() || isFinishing()) return;
+                listing.setText(result.listing());
+                status.setText(result.status());
+                retry.setEnabled(true);
             });
         });
     }
