@@ -2,6 +2,26 @@
 
 from __future__ import annotations
 
+HANDOFF_PANEL = """
+    <section class="card" id="handoff">
+      <h2>Synthetic counter only</h2>
+      <p>Trusted console operators only. No device restore or control.</p>
+      <label>Approved operation ID <input id="handoff-op" autocomplete="off"></label>
+      <label>Events after cursor <input id="handoff-after" type="number" min="0" value="0"></label>
+      <label>Role credential for one action
+        <input id="handoff-key" type="password" autocomplete="off">
+      </label>
+      <div class="row">
+        <button data-action="events">Resume events · view</button>
+        <button data-action="dry_run">Dry run · fork</button>
+        <button data-action="fork">Queue fork · fork</button>
+        <button data-action="cancel">Cancel fork · control</button>
+        <button data-action="cleanup">Queue cleanup · control</button>
+      </div>
+      <pre id="handoff-result" role="status"></pre>
+    </section>
+"""
+
 CONSOLE_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -171,6 +191,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
   </section>
 
   <div id="dashboard" class="hidden">
+    <!-- handoff -->
     <section class="card" id="worker-card">
       <h2>Remote worker <span id="worker-state" class="badge">Checking</span></h2>
       <p id="worker-help" role="status"></p>
@@ -377,6 +398,42 @@ CONSOLE_HTML = """<!DOCTYPE html>
       throw new Error(data.error || ("Request failed (HTTP " + resp.status + ")"));
     }
     return data;
+  }
+
+  const handoff = $("handoff");
+  if (handoff) {
+    const key = $("handoff-key"), output = $("handoff-result"), after = $("handoff-after");
+    const describe = state => ["queued", "dispatched"].includes(state)
+      ? "pending (" + state + ")"
+      : state === "uncertain" ? "uncertain — inspect before retry" : state;
+    handoff.addEventListener("click", async event => {
+      const action = event.target.dataset.action;
+      if (!action) return;
+      const payload = {action, op_id: $("handoff-op").value.trim(), credential: key.value.trim()};
+      key.value = "";
+      if (action === "events") payload.after = after.valueAsNumber;
+      const controls = handoff.querySelectorAll("button,input");
+      controls.forEach(el => el.disabled = true);
+      output.textContent = "Waiting for broker…";
+      try {
+        const {result} = await apiFetch("/api/mesh/handoff", {
+          method: "POST", redirect: "error", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(payload)
+        });
+        output.textContent = [
+          result.request.op_id + " · " +
+            result.request.project_id + " / " + result.request.target_id,
+          "Fork: " + describe(result.state), "Cleanup: " + describe(result.cleanup),
+          "Cursor: " + result.cursor + (result.gap ? " — history gap, using current snapshot" : ""),
+          ...result.events.map(e => e.cursor + " " + e.phase + " " + e.state)
+        ].join("\\n");
+        after.value = result.cursor;
+      } catch {
+        output.textContent = "Unconfirmed. Check access and resume events.";
+      } finally {
+        controls.forEach(el => el.disabled = false);
+      }
+    });
   }
 
   let workerTimer, expiry, refreshId = 0, generation = 0, viewing = false;
@@ -619,6 +676,10 @@ CONSOLE_HTML = """<!DOCTYPE html>
       simFrame.removeAttribute("src");
     }
     $("auth-card").classList.remove("hidden");
+    if (handoff) {
+      $("handoff-key").value = "";
+      $("handoff-result").textContent = "";
+    }
     $("dashboard").classList.add("hidden");
     $("btn-logout").classList.add("hidden");
     setBadge($("hdr-mode"), "Locked", "warn");

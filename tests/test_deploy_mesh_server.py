@@ -44,7 +44,7 @@ from simbox.deploy import (
 )
 from simbox.deploy.mesh_worker import mesh_exchange, run_handoff_once, worker_credential_path
 from simbox.deploy.private_handoff import serve_private_handoff
-from simbox.errors import FabricError
+from simbox.errors import FabricError, HostCheckError
 from simbox.fabric.drivers.remote_mesh import (
     RemoteMeshClient,
     RemoteMeshDriver,
@@ -682,6 +682,9 @@ def test_mesh_auth_disabled_server_fails_closed(tmp_path: Path) -> None:
     with _live_deploy_server(tmp_path, auth_token=None) as (server, _origin):
         assert server.mesh is None
         assert server.relay is None
+        with pytest.raises(HostCheckError):
+            server.enable_browser_handoff(tmp_path / "s", {})
+        assert _http_json(server.server_port, "POST", "/api/mesh/handoff")[0] == 404
         port = server.server_port
 
         status, body = _http_json(port, "GET", "/api/mesh/nodes")
@@ -1029,6 +1032,7 @@ class TestScopedHandoff:
         self.seed = synthetic_seed(self.home)
         with _live_deploy_server(tmp_path, auth_token="a" * 32) as (server, self.origin):
             assert server.mesh
+            self.server = server
             self.broker = server.mesh
             self.node = "linux-test"
             manifest = _FakeMacNativeDriver().probe_capabilities(node_id=self.node)
@@ -1106,6 +1110,124 @@ class TestScopedHandoff:
         if error:
             assert body["code"] == error and body["type"] and body["error"]
         return body.get("result", body)
+
+    def browser(
+        self,
+        action: str,
+        secret: str,
+        *,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        payload = dict(action=action, credential=secret, op_id=self.req["op_id"])
+        payload.update(extra)
+        code, body = _http_json(
+            self.server.server_port,
+            "POST",
+            "/api/mesh/handoff",
+            body=payload,
+            headers=headers if headers is not None else self.headers,
+        )
+        assert code == status
+        for token in (self.a.view, self.a.control, self.a.fork, self.a.worker, self.key):
+            assert token not in json.dumps(body)
+        return body["result"] if status == 200 else body
+
+    def login(self) -> None:
+        self.headers = {
+            "Origin": self.origin,
+            "X-Simbox-Request": "1",
+            "Cookie": "simbox_session=" + self.server.auth.create_session(),
+        }
+
+    def test_browser_shared_cursor(self) -> None:
+        self.login()
+        self.browser("fork", self.a.fork, status=404)
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            self.server.enable_browser_handoff(path, self.req)
+            assert self.browser("dry_run", self.a.fork) == self.status()
+            assert self.cli(path, "fork", self.a.fork)["state"] == "queued"
+            assert self.browser("events", self.a.view, after=0) == self.status()
+            self.worker()
+            assert self.browser("events", self.a.view, after=1) == self.status(1)
+            assert self.browser("cleanup", self.a.control)["cleanup"] == "queued"
+            assert self.browser("events", self.a.view, after=0)["gap"]
+            self.worker()
+            final = self.browser("events", self.a.view, after=3)
+            assert final == self.cli(path, "events", self.a.view, "--after", "3")
+            assert final["cleanup"] == "completed"
+
+    def test_browser_refusals(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level("INFO", logger="simbox.deploy")
+        self.login()
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            self.server.enable_browser_handoff(path, self.req)
+            other = self.approve("other")
+            with pytest.raises(HostCheckError):
+                self.server.enable_browser_handoff(path, other.request)
+            for name, value, status in (
+                ("Origin", "https://invalid.example", 403),
+                ("X-Simbox-Request", "", 403),
+                ("Cookie", "", 401),
+            ):
+                self.browser(
+                    "fork", self.a.fork, status=status, headers={**self.headers, name: value}
+                )
+            assert (
+                _http_json(
+                    self.server.server_port,
+                    "POST",
+                    "/api/mesh/handoff?rejected-query-marker",
+                    headers=self.headers,
+                )[0]
+                == 404
+            )
+            for secret in (self.a.view, self.a.control, self.a.worker, other.fork, "", "a" * 32):
+                self.browser("fork", secret, status=403)
+            for extra in (
+                {"request": self.req},
+                {"endpoint": str(path)},
+                {"target": "x"},
+                {"op_id": other.request["op_id"]},
+                {"after": 0},
+            ):
+                self.browser("fork", self.a.fork, status=400, **extra)
+            bearer = {"Authorization": "Bearer " + "a" * 32}
+            for incomplete in ({"Origin": self.origin}, {"X-Simbox-Request": "1"}):
+                self.browser("fork", self.a.fork, headers=bearer | incomplete, status=403)
+            self.browser("revoke", self.a.control, status=400)
+            self.browser("events", self.a.view, after=True, status=403)
+            assert self.status()["state"] == "approved"
+            assert self.browser("fork", self.a.fork)["state"] == "queued"
+            assert self.browser("cancel", self.a.control)["state"] == "cancelled"
+            self.broker.handoff(self.req, self.a.control, "revoke")
+            denied = self.browser("events", self.a.view, after=0, status=403)
+            assert denied["code"] == "grant_revoked"
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            try:
+                conn.request("GET", "/")
+                markup = conn.getresponse().read().decode()
+            finally:
+                conn.close()
+            assert 'id="handoff-key"' in markup
+            assert "handoff request" in caplog.text
+            for token in (
+                "rejected-query-marker",
+                "a" * 32,
+                self.headers["Cookie"].split("=")[1],
+                self.a.view,
+                self.a.fork,
+                self.a.control,
+                self.a.worker,
+                self.key,
+                self.req["op_id"],
+                self.headers["Cookie"],
+                str(path),
+            ):
+                assert token not in markup + caplog.text
 
     def test_private_cli_worker_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as root:

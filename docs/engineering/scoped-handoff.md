@@ -3,8 +3,8 @@
 The Python broker owns approval, submission, status and cancellation. An opt-in
 worker copies a synthetic counter archive over the existing authenticated
 outbound mesh poll connection. This backend has loopback evidence only. It
-does not restore a device, run a command, issue a browser session or expose a
-new operator HTTP endpoint.
+does not restore a device or run a command. The optional console panel uses
+the existing operator session.
 
 Both peers require the exact original counter archive. Its manifest records
 `0.1.5` as part of the v1 fixture, regardless of the installed Simbox version.
@@ -116,6 +116,105 @@ operation before retrying. The client rejects malformed snapshots and
 nonconsecutive events with `invalid_response`. Closing the socket preserves
 broker state.
 
+## Optional operator console on Linux
+
+The console grants administrative access. Use this only with trusted
+operators. Never give a reviewer the console token or session. Each action
+also needs its own broker role credential. The panel and POST route are
+disabled by default. Before starting the server, call
+`server.enable_browser_handoff(endpoint, request)` once with an approved
+request. The server owns the private CLI socket until close. Use a fresh
+server for another binding. Keep the socket directory private throughout.
+
+For a disposable loopback exercise, save the following as `demo.py` and run
+`python demo.py` with this version of Simbox installed. The manifest and
+revision are synthetic. The temporary directory holds private files for
+one local operator and is removed on normal exit. No separate server,
+simulator or Apple account is required.
+
+```python
+import os
+import platform
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from simbox.deploy import DeployConfig, create_deploy_server
+from simbox.deploy.mesh_worker import run_handoff_once
+from simbox.fabric.handoff import synthetic_seed
+from simbox.fabric.mesh_protocol import MESH_PROTOCOL_VERSION
+from simbox.fabric.models import BackendKind, HardwareProvenance, NodeCapabilityManifest, NodeStatus
+from simbox.paths import SimboxPaths
+
+os.umask(0o077)
+with TemporaryDirectory(dir="/tmp") as private:
+    root = Path(private)
+    worker = root / "worker"
+    worker.mkdir()
+    server, _, _ = create_deploy_server(
+        SimboxPaths(home=root / "broker"),
+        DeployConfig(host="127.0.0.1", port=0, auto_token=True, auto_install_engine=False),
+    )
+    with server:
+        broker = server.mesh
+        assert broker is not None
+        node = "counter-demo"
+        manifest = NodeCapabilityManifest(
+            node,
+            BackendKind.LINUX_X86SIM,
+            HardwareProvenance.LINUX_EMULATED,
+            NodeStatus.READY,
+            "linux",
+            platform.machine(),
+            1,
+            1.0,
+        )
+        version = MESH_PROTOCOL_VERSION
+        pair = broker.pair(
+            broker.issue_join_code(node_id=node)["code"],
+            dict(protocol_version=version, manifest=manifest.to_dict()),
+        )
+        assert pair
+        session = dict(protocol_version=version, session_id="session-counter")
+        established = broker.poll(pair["key"], dict(session, action="establish"))
+        assert established
+        session["lease_generation"] = established["lease_generation"]
+        grant = broker.approve_handoff(
+            node, "demo", "counter", "a" * 40, synthetic_seed(broker.home), ttl=600
+        )
+        server.enable_browser_handoff(root / "s", grant.request)
+        for role in ("view", "fork", "control"):
+            (root / role).write_text(getattr(grant, role) + "\n")
+        origin = f"http://127.0.0.1:{server.server_port}"
+        print(origin, root, grant.request["op_id"], flush=True)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for phase in ("fork", "cleanup"):
+                input(f"Press Enter once {phase} is queued. ")
+                result = run_handoff_once(
+                    worker, origin, pair["key"], session, grant.request, grant.worker
+                )
+                print(phase, result["result"])
+            input("Resume events to confirm cleanup, then press Enter to exit. ")
+        finally:
+            server.shutdown()
+            thread.join()
+```
+
+1. Open the printed loopback origin. Sign in privately using the contents
+   of `broker/deploy-token` under the printed directory. Disable password
+   saving. Enter the printed operation ID in the synthetic counter panel.
+2. Supply the contents of `fork` for Dry run. Re-enter it for Queue fork,
+   or use the CLI helper above with `roles` set to the printed directory,
+   `socket="$roles/s"` and `op` set to the printed ID. To test cancellation,
+   use `control` before dispatch and restart the disposable demo afterward.
+3. Press Enter in the demo after queueing the fork. Resume events with
+   `view`. Queue cleanup with `control` and press Enter again. Resume with
+   `view` and confirm cleanup completed before exiting. After a reload,
+   re-enter the ID and last cursor, or start at zero for a fresh snapshot.
+   A lost response leaves the outcome unconfirmed. Read events before retrying.
+
 ## Worker and recovery
 
 ```python
@@ -169,5 +268,5 @@ further commands, so any surviving local copy needs operator reconciliation.
 Broker receipts and worker journals have no automatic deletion in v1.
 
 Run `pytest -q tests/test_deploy_mesh_server.py -k ScopedHandoff` for the
-offline contract. Browser transport, credential distribution and
-independent two-host verification remain separate integration work.
+offline contract. Credential distribution and independent
+two-host verification remain separate integration work.
