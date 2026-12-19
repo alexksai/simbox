@@ -6,10 +6,14 @@ import base64
 import contextlib
 import http.client
 import json
+import os
 import secrets
 import socket
 import stat
 import struct
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import zlib
@@ -39,6 +43,7 @@ from simbox.deploy import (
     serve_mesh_worker,
 )
 from simbox.deploy.mesh_worker import mesh_exchange, run_handoff_once, worker_credential_path
+from simbox.deploy.private_handoff import serve_private_handoff
 from simbox.errors import FabricError
 from simbox.fabric.drivers.remote_mesh import (
     RemoteMeshClient,
@@ -1066,6 +1071,172 @@ class TestScopedHandoff:
 
     def cleanup(self) -> None:
         self.broker.handoff(self.req, self.a.control, "cleanup")
+
+    def cli(
+        self,
+        endpoint: Path,
+        action: str,
+        secret: str = "",
+        *extra: str,
+        error: str | None = None,
+        op_id: str | None = None,
+    ) -> dict[str, Any]:
+        argv = [sys.executable, "-m", "simbox", "mesh", "handoff", action]
+        if action != "discover":
+            argv.extend(["--socket", str(endpoint), "--op-id", op_id or self.req["op_id"], *extra])
+        proc = subprocess.run(
+            argv,
+            input=secret + "\n",
+            text=True,
+            capture_output=True,
+            timeout=12,
+            env=dict(
+                os.environ,
+                LC_ALL="C",
+                PYTHONPATH=str(Path(deploy_pkg.__file__).resolve().parents[2]),
+            ),
+        )
+        for key in (self.a.view, self.a.fork, self.a.control, self.a.worker, self.key, secret):
+            if key:
+                assert key not in proc.stdout + proc.stderr + repr(argv)
+        assert not proc.stderr
+        body = json.loads(proc.stdout)
+        assert proc.returncode == int(error is not None)
+        assert body["ok"] is (error is None)
+        if error:
+            assert body["code"] == error and body["type"] and body["error"]
+        return body.get("result", body)
+
+    def test_private_cli_worker_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            schema = self.cli(path, "discover")
+            assert schema["fixture"] == "synthetic-counter-v1"
+            assert schema["device_restore"] is False
+            assert schema["requires_operator_approval"] is True
+            assert schema["roles"] == {
+                "fork": "fork",
+                "dry-run": "fork",
+                "events": "view",
+                "cleanup": "control",
+                "cancel": "control",
+            }
+            with serve_private_handoff(path, self.broker, self.req) as server:
+                assert self.cli(path, "dry-run", self.a.fork) == self.status()
+                assert self.cli(path, "fork", self.a.fork)["state"] == "queued"
+                assert self.cli(path, "events", self.a.view) == self.status()
+                assert self.status()["state"] == "queued"
+                assert not list(self.home.rglob("fork.simstate"))
+                assert self.worker()["result"] == "completed"
+                (fork,) = self.home.rglob("fork.simstate")
+                assert fork.read_bytes() == self.seed
+            assert not path.exists() and server.thread and not server.thread.is_alive()
+            with serve_private_handoff(path, self.broker, self.req):
+                page = self.cli(path, "events", self.a.view, "--after", "1")
+                assert page == self.status(1) and page["state"] == "completed"
+                assert self.cli(path, "cleanup", self.a.control)["cleanup"] == "queued"
+                assert fork.exists()
+                assert self.cli(path, "events", self.a.view)["gap"] is True
+                self.worker()
+                assert not fork.exists()
+                done = self.cli(path, "events", self.a.view, "--after", str(page["cursor"]))
+                assert done == self.status(page["cursor"]) and done["cleanup"] == "completed"
+
+    def test_private_cli_denials(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            with serve_private_handoff(path, self.broker, self.req) as server:
+                for key in (
+                    self.a.view,
+                    self.a.control,
+                    self.a.worker,
+                    self.approve("two").fork,
+                    "z" * 128,
+                ):
+                    self.cli(path, "fork", key, error="permission_denied")
+                self.cli(path, "fork", self.a.fork, op_id="op-" + "0" * 32, error="unknown_run")
+                for cursor in ("-1", "1", "true"):
+                    self.cli(path, "events", self.a.view, "--after", cursor, error="invalid_cursor")
+                for extra in ({"request": self.req}, {"action": "revoke"}, {"after": 0}):
+                    payload = dict(action="fork", op_id=self.req["op_id"], credential=self.a.fork)
+                    assert not server.dispatch({**payload, **extra})["ok"]
+                with patch.object(self.broker, "handoff", side_effect=ValueError(self.a.fork)):
+                    self.cli(path, "fork", self.a.fork, error="unavailable")
+                assert self.status()["cursor"] == 0
+                assert self.cli(path, "cancel", self.a.control)["state"] == "cancelled"
+                self.broker.handoff(self.req, self.a.control, "revoke")
+                self.cli(path, "events", self.a.view, error="grant_revoked")
+
+    def test_private_cli_rejects_malformed_snapshots(self) -> None:
+        self.submit()
+        snapshot = self.status()
+        event = snapshot["events"][0]
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            with serve_private_handoff(path, self.broker, self.req):
+                for bad in (
+                    {"state": {"debug": self.a.worker}},
+                    {"events": [dict(event, state=self.a.worker)]},
+                    {"events": [dict(event, cursor=0)]},
+                    {"events": []},
+                    {"cursor": True},
+                    {"cleanup": "approved"},
+                    {"gap": "false"},
+                ):
+                    with patch.object(self.broker, "handoff", return_value={**snapshot, **bad}):
+                        self.cli(path, "events", self.a.view, error="invalid_response")
+
+    def test_private_cli_refuses_untrusted_listener(self) -> None:
+        with (
+            tempfile.TemporaryDirectory(dir="/tmp") as root,
+            socket.socket(socket.AF_UNIX) as listener,
+        ):
+            path = Path(root) / "s"
+            listener.bind(str(path))
+            listener.listen()
+            listener.setblocking(False)
+            path.chmod(0o666)
+            self.cli(path, "fork", self.a.fork, error="unavailable")
+            path.chmod(0o600)
+            alias = Path(root) / "alias"
+            alias.symlink_to(path)
+            self.cli(alias, "fork", self.a.fork, error="unavailable")
+            path.parent.chmod(0o755)
+            self.cli(path, "fork", self.a.fork, error="unavailable")
+            with pytest.raises(BlockingIOError):
+                listener.accept()
+
+    def test_private_endpoint_lifetime(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            path = Path(root) / "s"
+            with pytest.raises(MeshOperationError):
+                serve_private_handoff(path, self.broker, dict(self.req, extra=True))
+            with serve_private_handoff(path, self.broker, self.req, timeout=0.15) as server:
+                for raw in (b"{bad}\n", b"x" * 16384 + b"\n"):
+                    with socket.socket(socket.AF_UNIX) as conn:
+                        conn.settimeout(2)
+                        conn.connect(str(path))
+                        conn.sendall(raw)
+                        assert (
+                            json.loads(conn.makefile("rb").readline(1024))["code"]
+                            == "invalid_request"
+                        )
+                with socket.socket(socket.AF_UNIX) as idle:
+                    idle.settimeout(2)
+                    idle.connect(str(path))
+                    idle.sendall(b"{")
+                    assert idle.recv(1) == b""
+                path.chmod(0o666)
+                self.cli(path, "events", self.a.view, error="unavailable")
+                path.chmod(0o600)
+                path.parent.chmod(0o755)
+                self.cli(path, "events", self.a.view, error="unavailable")
+                path.parent.chmod(0o700)
+                path.unlink()
+                path.write_text("replacement")
+            server.close()
+            assert path.read_text() == "replacement"
+            assert server.thread and not server.thread.is_alive()
 
     def test_counter_identity_across_versions(self) -> None:
         nightly = "0.1.7.dev1797627805+g" + "a" * 40
