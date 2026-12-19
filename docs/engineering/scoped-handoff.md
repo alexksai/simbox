@@ -217,26 +217,65 @@ with TemporaryDirectory(dir="/tmp") as private:
 
 ## Worker and recovery
 
-```python
-from simbox.deploy.mesh_worker import run_handoff_once
-from simbox.fabric.mesh_protocol import MESH_PROTOCOL_VERSION
+For a fresh installed process, replace the demo's two in-process polls with
+the steps below. Keep the broker running. In the demo, insert this provisioning
+block after assigning `origin`, remove the two poll calls and their result
+printing, and wait for each external poll before advancing the prompts.
+Use a fresh dedicated worker directory owned by the worker user (0700).
+The example assumes one trusted local operator, an already established
+session and the same UID for provisioning and polling.
 
-session = dict(
-    protocol_version=MESH_PROTOCOL_VERSION,
-    session_id=session_id,
-    lease_generation=established["lease_generation"],
-)
-reply = run_handoff_once(worker_home, origin, worker_key, session, request, grant.worker)
-# Wait for the client to queue cleanup before the second call.
-run_handoff_once(worker_home, origin, worker_key, session, request, grant.worker)
+```python
+import json
+from simbox.core.fs import atomic_write_bytes
+from simbox.fabric.handoff import digest
+from simbox.fabric.mesh_protocol import normalize_console_origin
+
+request = grant.request
+approved = normalize_console_origin(origin)
+data = json.dumps(dict(
+    origin=approved, key=pair["key"], session=session,
+    request=request, worker=grant.worker,
+)).encode("utf-8")
+atomic_write_bytes(worker / "worker.json", data, mode=0o600)
+print(worker, approved, request["op_id"], request["request_digest"], digest(data), flush=True)
 ```
 
-Use an existing private worker home and preserve the same session, key, grant
-and home across process restarts. Supply the worker credential alone to the
-worker. Legacy lease polls never dispatch this work. The worker checks the
-received bytes against the digest and its own deterministic v1 fixture.
-Different archive encodings fail closed. No user archive, account, queue or
-database is imported.
+Supply the five printed values separately from trusted operator records as
+`worker`, `origin`, `op`, `binding` and `checksum`. Never derive these from
+the received file. The checksum pins the exact bytes including the paired
+key and session. The request digest binds the approved scope. Use a canonical
+HTTPS origin, or explicit HTTP on 127.0.0.1 or [::1] for local exercise.
+Keep the mesh key and worker role private. Never send the whole grant.
+The worker reads only a single-link, owner-only 0600 regular file of at
+most 8192 bytes in its current directory. Use a trusted physical directory
+and keep other processes from changing its contents.
+
+```bash
+poll_counter() (
+    umask 077
+    cd -P -- "$worker" || exit 2
+    python -I -m simbox.examples.handoff_worker "$origin" "$op" "$binding" "$checksum"
+)
+poll_counter  # after fork is queued
+# Check events, then queue cleanup with the separate control role.
+poll_counter  # after cleanup is queued
+```
+
+Each call emits one JSON object. Exit 0 reports `idle` or a `completed`
+phase (including a prior receipt). Exit 2 means `invalid_input` before
+connecting. Exit 1 reports `poll_unconfirmed`, `uncertain` or `failed`.
+Inspect events before retrying. After a lost acknowledgement repeat the
+same invocation with the original file and home. Only the broker can check
+that the pinned credentials and session are still authorized. Remove
+`worker.json` after confirming cleanup and revoking access. No additional
+credential copy is created by this command.
+
+This is one outbound synthetic poll per invocation. It provides no pairing,
+session renewal, credential transport or two-host validation. Legacy lease
+polls never dispatch this work. The worker checks the received bytes against
+the digest and its own deterministic v1 fixture. Different archive encodings
+fail closed. No user archive, account, queue or database is imported.
 
 The broker checks the worker grant and request before the worker creates
 directories. This preflight neither dispatches work nor returns the seed.
