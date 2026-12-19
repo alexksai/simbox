@@ -172,6 +172,12 @@ class Handoff:
                     self.transition(phase, "uncertain" if d[field] == "dispatched" else "cancelled")
             self.save()
 
+    def _require_live_grant(self) -> None:
+        # The broker lock keeps the lease stable, but verification and fsync take time.
+        self.fence(active=True)
+        if self.data["revoked"]:
+            reject("grant_revoked")
+
     def snapshot(self, after: int) -> dict[str, Any]:
         d = self.data
         if type(after) is not int or not 0 <= after <= d["cursor"]:
@@ -225,11 +231,13 @@ class Handoff:
             if d[field] in ("queued", "dispatched"):
                 if phase == "fork":
                     self.check_seed()
+                self._require_live_grant()
                 if preflight:
                     return dict(reply, ready=True)
                 retry = d[field] == "dispatched"
                 if not retry:
                     self.transition(phase, "dispatched")
+                    self._require_live_grant()
                 return dict(reply, phase=phase, seed=d["seed"], retry=retry)
         # A visible terminal state is not proof that the rename was durable.
         for phase, field in (("cleanup", "cleanup"), ("fork", "state")):

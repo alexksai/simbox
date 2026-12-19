@@ -104,7 +104,7 @@ def _stage(paths: SimboxPaths) -> Iterator[Path]:
         fd = open_dir_anchored(paths.home, create=False, resolve=False)
         try:
             info = os.fstat(fd)
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
                 raise FabricError("Expected a private expenses home")
         finally:
             os.close(fd)
