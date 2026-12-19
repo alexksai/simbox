@@ -28,6 +28,11 @@ public final class ExpenseStateTest {
                 disk.dropOnReconnect);
         ExpenseState.Result result = loaded.launch(variant, this::save);
         assert result.saved && result.state.rows.equals(disk.rows);
+        if (result.state.rows.equals(BOTH)) {
+            assert result.listing().equals("e-coffee  coffee  4.50  EUR  pending\n"
+                    + "e-lunch  lunch  12.00  EUR  pending");
+            assert result.status().equals("0 of 2 synced, 2 pending");
+        }
         return result.state;
     }
 

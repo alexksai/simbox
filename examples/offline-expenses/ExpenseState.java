@@ -29,6 +29,10 @@ final class ExpenseState {
             this.saved = saved;
         }
 
+        String listing() {
+            return state.rows.replace("|", "  ");
+        }
+
         String status() {
             if (!saved) return "Storage failure, retry to reconcile";
             int total = 0;

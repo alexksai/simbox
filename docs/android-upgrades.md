@@ -78,14 +78,14 @@ on the selected device. For history, use the same canonical encoding as the
 checkpoint, for example sorted records of ID, amount in cents, currency and
 pending status, retaining duplicate rows. Exclude the build label. Wait for
 migration to finish with a bounded timeout and raise on missing evidence.
-The fixture's visible labels alone cannot prove row IDs or pending status.
 
 All APKs pass preflight before the first probe. Every fork must match both
 saved digests before the first write. In a multi-AVD run each fork is checked
 again just before its replacement install. The driver installs the private
 copy with `-r`, launches the package and the probe checks the installed build
-and resulting history. Expect stable and fixed to preserve both rows and
-broken to lose lunch. Inspect every `preserved` flag. A mismatch allows the
+and resulting history. All three builds should retain both rows on launch.
+Only the old-to-broken upgrade drops lunch on reconnect. Inspect every
+`preserved` flag. A mismatch allows the
 remaining comparisons to run. An observation, install or launch error stops
 the run and earlier forks may already have changed. Discard the working copies
 and restore fresh forks before retrying. Sync, clean-install controls and
@@ -117,10 +117,15 @@ APK digest independently. Offline replay cannot establish these or prove an
 upgrade occurred. Never substitute a saved capture for a fresh runner check.
 
 The observer requires the title, listing, retry button and pending screen status
-in the fixture layout. It hashes visible label, amount and EUR currency as
-single-space-separated fields, sorted by row and joined with LF without a
-final newline. Duplicates count. Missing or unreadable listings raise
-`FabricError`. A valid coffee-only listing compares unequal to the two-row
-checkpoint. Check fresh installs separately against that checkpoint, including
-broken. This comparison says nothing about hidden IDs, per-row pending flags
-or the server ledger. The repository tests use synthetic XML only.
+in the fixture layout. For current builds it checks that every row is pending,
+IDs are unique and both counts match the listing. It hashes the exact displayed
+rows (ID, lowercase description, amount, currency and pending flag separated by
+two spaces), sorted and joined with LF without a final newline. A complete
+one-row screen compares unequal to a two-row checkpoint. Malformed rows,
+partial sync and inconsistent counts raise `FabricError`.
+
+Legacy `Pending locally` captures retain their original sorted, single-space
+description, amount and EUR encoding, including duplicates. They lack IDs and
+per-row flags. Compare captures within one format only. A digest change across
+formats cannot establish data loss. Verify reconnect and the server ledger
+separately.

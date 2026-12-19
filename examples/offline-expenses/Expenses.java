@@ -94,7 +94,7 @@ public final class Expenses extends Activity {
             committed = result.state;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                listing.setText(result.state.rows.replace("|", "  "));
+                listing.setText(result.listing());
                 status.setText(result.status());
                 retry.setEnabled(true);
             });
