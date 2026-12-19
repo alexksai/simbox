@@ -2083,6 +2083,7 @@ Show the offline action schema.
 Read the fork credential from noninteractive stdin.
 
 - `--socket` `SOCKET` (required): Private Unix socket path.
+- `--expenses`: Require the v2 expenses file fork.
 - `--op-id` `OP_ID` (required): Approved operation ID.
 
 #### `simbox mesh handoff fork`
@@ -2090,6 +2091,7 @@ Read the fork credential from noninteractive stdin.
 Read the fork credential from noninteractive stdin.
 
 - `--socket` `SOCKET` (required): Private Unix socket path.
+- `--expenses`: Require the v2 expenses file fork.
 - `--op-id` `OP_ID` (required): Approved operation ID.
 
 #### `simbox mesh handoff events`
@@ -2097,6 +2099,7 @@ Read the fork credential from noninteractive stdin.
 Read the view credential from noninteractive stdin.
 
 - `--socket` `SOCKET` (required): Private Unix socket path.
+- `--expenses`: Require the v2 expenses file fork.
 - `--op-id` `OP_ID` (required): Approved operation ID.
 - `--after` `AFTER`: Last applied event cursor.
 
@@ -2105,6 +2108,7 @@ Read the view credential from noninteractive stdin.
 Read the control credential from noninteractive stdin.
 
 - `--socket` `SOCKET` (required): Private Unix socket path.
+- `--expenses`: Require the v2 expenses file fork.
 - `--op-id` `OP_ID` (required): Approved operation ID.
 
 #### `simbox mesh handoff cleanup`
@@ -2112,6 +2116,7 @@ Read the control credential from noninteractive stdin.
 Read the control credential from noninteractive stdin.
 
 - `--socket` `SOCKET` (required): Private Unix socket path.
+- `--expenses`: Require the v2 expenses file fork.
 - `--op-id` `OP_ID` (required): Approved operation ID.
 
 #### `simbox mesh code`

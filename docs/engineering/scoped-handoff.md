@@ -12,6 +12,9 @@ The worker checks both the approved SHA-256 and byte equality with its own
 counter. A different archive needs a new protocol version. Ordinary state
 archives continue to record the installed version.
 
+For the offline expenses checkpoint, follow the [verified loopback TLS example](expense-mesh-tls.md).
+It covers operator approval and how the worker verifies the broker certificate.
+
 ## Operator and client boundary
 
 Use separate private broker and worker homes. Establish a mesh session first.

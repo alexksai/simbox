@@ -174,9 +174,10 @@ def test_expense_tls(
             op = req["op_id"]
             write(home / "worker.json", data.decode())
             args = ("--expenses", origin, op, req["request_digest"], digest(data))
-            with serve_private_handoff(Path("local.sock"), broker, req):
+            endpoint = Path(os.environ["XDG_RUNTIME_DIR"]) / "local.sock"
+            with serve_private_handoff(endpoint, broker, req):
                 for phase, role in (("fork", grant.fork), ("cleanup", grant.control)):
-                    assert exchange(Path("local.sock"), phase, op, role, expenses=True)["ok"]
+                    assert exchange(endpoint, phase, op, role, expenses=True)["ok"]
                     denied = invoke("handoff_worker", *args)
                     assert denied.returncode == 1
                     assert json.loads(denied.stdout)["error"] == "poll_unconfirmed"

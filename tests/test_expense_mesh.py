@@ -145,17 +145,16 @@ def test_expense_loopback(
                 server.enable_browser_handoff(source / "panel", req)
             with pytest.raises(MeshOperationError):
                 broker.handoff(req, grant.view, "fork")
-            with serve_private_handoff(Path("local.sock"), broker, req):
-                assert not exchange(Path("local.sock"), "fork", req["op_id"], grant.fork)["ok"]
+            endpoint = Path(os.environ["XDG_RUNTIME_DIR"]) / "local.sock"
+            with serve_private_handoff(endpoint, broker, req):
+                assert not exchange(endpoint, "fork", req["op_id"], grant.fork)["ok"]
                 assert (
-                    exchange(
-                        Path("local.sock"), "dry_run", req["op_id"], grant.fork, expenses=True
-                    )["result"]["state"]
+                    exchange(endpoint, "dry_run", req["op_id"], grant.fork, expenses=True)[
+                        "result"
+                    ]["state"]
                     == "approved"
                 )
-                assert exchange(
-                    Path("local.sock"), "fork", req["op_id"], grant.fork, expenses=True
-                )["ok"]
+                assert exchange(endpoint, "fork", req["op_id"], grant.fork, expenses=True)["ok"]
             with pytest.raises(MeshOperationError):
                 broker.poll(
                     key,
