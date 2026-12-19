@@ -1068,7 +1068,7 @@ class TestScopedHandoff:
         self.broker.handoff(self.req, self.a.control, "cleanup")
 
     def test_counter_identity_across_versions(self) -> None:
-        nightly = "0.1.7.dev20261219010101+g" + "a" * 40
+        nightly = "0.1.7.dev1797627805+g" + "a" * 40
         with patch("simbox.fabric.simstate.get_version", return_value="0.1.5"):
             original = synthetic_seed(self.home)
         with patch("simbox.fabric.simstate.get_version", return_value="0.1.6"):
@@ -1084,6 +1084,9 @@ class TestScopedHandoff:
             )
             self.broker.handoff(grant.request, grant.fork, "fork")
         with patch("simbox.fabric.simstate.get_version", return_value=nightly):
+            nightly_state = self.home / "nightly.simstate"
+            create_simstate(nightly_state, name="Counter", bundle_id="org.simbox.counter")
+            assert load_simstate(nightly_state).simbox_version == nightly
             assert synthetic_seed(self.home) == original
             assert self.worker(grant)["result"] == "completed"
             (fork,) = self.home.rglob("fork.simstate")
