@@ -109,6 +109,8 @@ Run one disposable sync service in a separate shell. It binds to loopback, print
 
 ```sh
 python3 service.py --port 0
+# Or from an installed wheel, outside the checkout
+python -I -m simbox.examples.expenses.service --port 0
 ```
 
 The service prints the selected port. The APK connects to 127.0.0.1 on port 8765. Use ADB to map that device port to the selected host port.
