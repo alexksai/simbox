@@ -46,6 +46,30 @@ class TestLeadingJson:
         payload = json.loads(capsys.readouterr().out)
         assert payload["error"] == "--json is not supported by 'simbox completion'"
 
+    @pytest.mark.parametrize("argv", [["--json"], ["-v", "--json"]])
+    def test_leading_json_without_a_command_is_a_json_usage_error(
+        self, argv: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(argv) == int(ExitCode.USAGE_ERROR)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["type"] == "UsageError"
+        assert payload["error"] == "--json requires a command"
+
+    @pytest.mark.parametrize("argv", [["--json", "help"], ["--json", "help", "status"]])
+    def test_leading_json_before_positional_help_is_a_json_usage_error(
+        self, argv: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(argv) == int(ExitCode.USAGE_ERROR)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["type"] == "UsageError"
+        assert payload["error"] == "--json is not supported by 'simbox help'"
+
+    def test_positional_help_without_json_still_prints_help(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["help", "status"]) == int(ExitCode.OK)
+        assert capsys.readouterr().out.startswith("usage: simbox status")
+
     def test_root_help_documents_the_global_json_flag(self) -> None:
         help_text = build_parser().format_help()
         assert "--json         Output JSON, the same as --json after the command." in help_text
@@ -67,7 +91,8 @@ class TestInvalidCommand:
     ) -> None:
         assert main(["nosuch", "--json"]) == int(ExitCode.USAGE_ERROR)
         error = json.loads(capsys.readouterr().out)["error"]
-        assert error.endswith(", ".join(NATIVE_VERBS) + ")")
+        # CPython before 3.12.8 quotes each choice; later versions do not.
+        assert error.replace("'", "").endswith(", ".join(NATIVE_VERBS) + ")")
 
     def test_native_verb_without_native_frontend_explains_how_to_get_it(
         self, capsys: pytest.CaptureFixture[str]

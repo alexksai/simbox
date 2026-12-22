@@ -360,8 +360,10 @@ def _argv_requests_json(argv: Sequence[str]) -> bool:
 
 def _apply_root_json(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Treat ``simbox --json CMD`` like ``simbox CMD --json``."""
-    if not getattr(args, "root_json", False) or args.command is None:
+    if not getattr(args, "root_json", False):
         return
+    if args.command is None:
+        parser.error("--json requires a command")
     if not hasattr(args, "json"):
         parser.error(f"--json is not supported by 'simbox {args.command}'")
     args.json = True
@@ -519,7 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             verb = next((i for i, arg in enumerate(raw_argv) if not arg.startswith("-")), None)
             if verb is not None and raw_argv[verb] == "help":
-                parser.parse_args(raw_argv[:verb])
+                if parser.parse_args(raw_argv[:verb]).root_json:
+                    parser.error("--json is not supported by 'simbox help'")
                 _show_command_help(parser, raw_argv[verb + 1 :])
                 try:
                     sys.stdout.flush()
