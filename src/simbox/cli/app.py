@@ -298,6 +298,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="simbox",
         description=_CLI_DESCRIPTION,
         epilog=_CLI_EPILOG,
+        # _argv_requests_json and the native CLI only know the full option names.
+        allow_abbrev=False,
     )
     parser.add_argument("-V", "--version", action=_LazyVersionAction)
     add_verbosity_flags(parser)

@@ -67,6 +67,15 @@ class TestLeadingJson:
         assert payload["type"] == "UsageError"
         assert payload["error"] == "--json is not supported by 'simbox help'"
 
+    @pytest.mark.parametrize("argv", [["--j"], ["--j", "version"], ["--j", "help", "status"]])
+    def test_abbreviated_leading_json_is_rejected(
+        self, argv: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == int(ExitCode.USAGE_ERROR)
+        assert "unrecognized arguments: --j" in capsys.readouterr().err
+
     def test_double_dash_before_help_skips_the_help_shortcut(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
