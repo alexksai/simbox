@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Iterable, Sequence
 from contextlib import suppress
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, TypeVar, overload
 
 from simbox import get_version
 from simbox.cli.acceptance import handle_acceptance, register_acceptance
-from simbox.cli.common import add_verbosity_flags, make_json_parent, print_json
+from simbox.cli.common import NATIVE_VERBS, add_verbosity_flags, make_json_parent, print_json
 from simbox.cli.completion import generate_completion, register_completion_parser
 from simbox.cli.dev import handle_dev_command, register_dev_parsers
 from simbox.cli.doctor import handle_doctor_command, register_doctor_parser
@@ -233,8 +234,37 @@ class _SimboxArgumentParser(argparse.ArgumentParser):
         return super().parse_known_args(args, namespace)
 
 
+_INVALID_COMMAND = re.compile(
+    r"^argument command: invalid choice: (?P<verb>.+?) \(choose from (?P<choices>.*)\)$", re.S
+)
+
+
+def _command_choice_error(message: str) -> str:
+    """Name native verbs in an invalid-command error (they have no Python parser).
+
+    A native verb that reaches Python means the native frontend is missing, so
+    say how to get it instead of calling a real command invalid.
+    """
+    match = _INVALID_COMMAND.match(message)
+    if match is None:
+        return message
+    verb, choices = match.group("verb"), match.group("choices")
+    if verb.strip("'\"") in NATIVE_VERBS:
+        return (
+            f"{verb} is a native verification command, and this install has no native "
+            "frontend. Install a v2 platform wheel or the standalone simbox-v2 binary "
+            "to use it."
+        )
+    quote = "'" if choices.startswith("'") else ""
+    native = ", ".join(f"{quote}{name}{quote}" for name in NATIVE_VERBS)
+    return f"argument command: invalid choice: {verb} (choose from {choices}, {native})"
+
+
 class _RootParser(_SimboxArgumentParser):
     """Root parser whose help lists commands by purpose instead of one flat block."""
+
+    def error(self, message: str) -> NoReturn:
+        super().error(_command_choice_error(message))
 
     def format_help(self) -> str:
         helps: dict[str, str] = {}
@@ -254,6 +284,7 @@ class _RootParser(_SimboxArgumentParser):
                 "  -v, --verbose  Show more log output (-vv for debug).",
                 "  -q, --quiet    Only show errors.",
                 "  --debug        Same as -vv.",
+                "  --json         Output JSON, the same as --json after the command.",
                 "",
                 _CLI_EPILOG,
                 "",
@@ -270,6 +301,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-V", "--version", action=_LazyVersionAction)
     add_verbosity_flags(parser)
+    # Native verbs accept --json before the verb; accept it here too and hand it
+    # to the subcommand after parsing (see _apply_root_json).
+    parser.add_argument(
+        "--json",
+        dest="root_json",
+        action="store_true",
+        help="Output JSON, the same as --json after the command.",
+    )
 
     json_parent = make_json_parent()
     parser_class: type[argparse.ArgumentParser] = _SimboxArgumentParser
@@ -317,6 +356,15 @@ def _argv_requests_json(argv: Sequence[str]) -> bool:
         if tok == "--json":
             return True
     return False
+
+
+def _apply_root_json(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Treat ``simbox --json CMD`` like ``simbox CMD --json``."""
+    if not getattr(args, "root_json", False) or args.command is None:
+        return
+    if not hasattr(args, "json"):
+        parser.error(f"--json is not supported by 'simbox {args.command}'")
+    args.json = True
 
 
 def _handle_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -479,6 +527,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     return _stdout_error(exc)
                 return int(ExitCode.OK)
             args = parser.parse_args(raw_argv)
+            _apply_root_json(args, parser)
             if args.command == "verify" and args.spec and args.spec.endswith(".simspec"):
                 parser.error(
                     "Native .simspec verification requires --world. Use "
