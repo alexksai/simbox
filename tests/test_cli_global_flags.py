@@ -32,19 +32,22 @@ class TestLeadingJson:
         assert _parse(["status", "--json"]).json is True
         assert _parse(["status"]).json is False
 
-    def test_leading_json_on_a_command_without_json_is_a_json_usage_error(
-        self, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        ("argv", "command"),
+        [
+            (["version"], "simbox version"),
+            (["completion", "bash"], "simbox completion"),
+            # "vm list" supports --json, so naming only "vm" would mislead.
+            (["vm", "show", "myvm"], "simbox vm show"),
+        ],
+    )
+    def test_leading_json_names_the_command_that_lacks_json(
+        self, argv: list[str], command: str, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        assert main(["--json", "version", "--unused"]) == int(ExitCode.USAGE_ERROR)
+        assert main(["--json", *argv]) == int(ExitCode.USAGE_ERROR)
         payload = json.loads(capsys.readouterr().out)
         assert payload["type"] == "UsageError"
-
-    def test_leading_json_names_the_command_that_lacks_json(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        assert main(["--json", "completion", "bash"]) == int(ExitCode.USAGE_ERROR)
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["error"] == "--json is not supported by 'simbox completion'"
+        assert payload["error"] == f"--json is not supported by '{command}'"
 
     @pytest.mark.parametrize("argv", [["--json"], ["-v", "--json"]])
     def test_leading_json_without_a_command_is_a_json_usage_error(
@@ -63,6 +66,13 @@ class TestLeadingJson:
         payload = json.loads(capsys.readouterr().out)
         assert payload["type"] == "UsageError"
         assert payload["error"] == "--json is not supported by 'simbox help'"
+
+    def test_double_dash_before_help_skips_the_help_shortcut(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["--json", "--", "help"]) == int(ExitCode.USAGE_ERROR)
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert error.startswith("argument command: invalid choice:")
 
     def test_positional_help_without_json_still_prints_help(
         self, capsys: pytest.CaptureFixture[str]
@@ -101,6 +111,14 @@ class TestInvalidCommand:
         error = json.loads(capsys.readouterr().out)["error"]
         assert "invalid choice" not in error
         assert "simbox-v2" in error
+
+    def test_choice_list_text_inside_an_invalid_verb_is_not_split(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["--json", "snap (choose from x)"]) == int(ExitCode.USAGE_ERROR)
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert "invalid choice: 'snap (choose from x)' (choose from " in error
+        assert error.replace("'", "").endswith(", ".join(NATIVE_VERBS) + ")")
 
     def test_quoted_choice_lists_keep_their_quoting(self) -> None:
         # CPython before 3.12.8 quotes each choice; later versions do not.

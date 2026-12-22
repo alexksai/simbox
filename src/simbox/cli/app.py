@@ -235,7 +235,7 @@ class _SimboxArgumentParser(argparse.ArgumentParser):
 
 
 _INVALID_COMMAND = re.compile(
-    r"^argument command: invalid choice: (?P<verb>.+?) \(choose from (?P<choices>.*)\)$", re.S
+    r"^argument command: invalid choice: (?P<verb>.+) \(choose from (?P<choices>.*)\)$", re.S
 )
 
 
@@ -358,6 +358,20 @@ def _argv_requests_json(argv: Sequence[str]) -> bool:
     return False
 
 
+def _selected_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> str:
+    """Return the full selected command path, such as ``simbox vm show``."""
+    path = [parser.prog]
+    while action := next(
+        (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None
+    ):
+        name = getattr(args, action.dest, None)
+        if name not in action.choices:
+            break
+        path.append(name)
+        parser = action.choices[name]
+    return " ".join(path)
+
+
 def _apply_root_json(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Treat ``simbox --json CMD`` like ``simbox CMD --json``."""
     if not getattr(args, "root_json", False):
@@ -365,7 +379,7 @@ def _apply_root_json(args: argparse.Namespace, parser: argparse.ArgumentParser) 
     if args.command is None:
         parser.error("--json requires a command")
     if not hasattr(args, "json"):
-        parser.error(f"--json is not supported by 'simbox {args.command}'")
+        parser.error(f"--json is not supported by '{_selected_command(args, parser)}'")
     args.json = True
 
 
@@ -519,7 +533,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser = build_parser()
         token = _JSON_USAGE_ERRORS.set(pre_json)
         try:
-            verb = next((i for i, arg in enumerate(raw_argv) if not arg.startswith("-")), None)
+            # Stop at "--" so that argparse, not the help shortcut, handles what follows it.
+            verb = next(
+                (i for i, arg in enumerate(raw_argv) if arg == "--" or not arg.startswith("-")),
+                None,
+            )
             if verb is not None and raw_argv[verb] == "help":
                 if parser.parse_args(raw_argv[:verb]).root_json:
                     parser.error("--json is not supported by 'simbox help'")
